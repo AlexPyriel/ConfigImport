@@ -1,31 +1,37 @@
+using System.Collections.Generic;
+
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Abstract source of CSV data for the importer. A data source resolves a logical sheet name
-    /// (identifier) into a CSV string; the importer parses it and writes rows into the target repository.
-    /// Implementations may hit the network (Google Sheets), the file system (local CSV) or any other store.
+    /// Source of tabular data for the importers. A data source resolves a sheet name into rows of cells; the first
+    /// row is the header. Implementations may hit the network (Google Sheets), the file system (local CSV) or any
+    /// other store.
     /// </summary>
     public interface IDataSource
     {
         /// <summary>
         /// Human-readable identifier of the backing document shown in logs and error messages.
-        /// For a Google spreadsheet this is the URL or the spreadsheet id; for a local asset — its path.
+        /// For a Google spreadsheet this is the spreadsheet id; for local files — the source asset.
         /// </summary>
-        string Describe();
+        /// <returns>Short description.</returns>
+        public string Describe();
 
         /// <summary>
         /// Returns a URL that opens the data source in the default system browser, or <see langword="null"/>
-        /// when the data source has no browseable representation (e.g. a local TextAsset). The inspector
+        /// when the data source has no browseable representation (e.g. local files). The inspector
         /// uses this to render an "Open in browser" button.
         /// </summary>
-        string GetBrowseUrl();
+        /// <returns>URL or <see langword="null"/>.</returns>
+        public string GetBrowseUrl();
 
         /// <summary>
-        /// Downloads or reads the CSV content for a specific sheet.
+        /// Reads every row of one sheet. An unknown sheet name is an error, never another sheet.
         /// </summary>
-        /// <param name="sheetName">Sheet identifier passed from <c>ConfigImporter.SheetEntry.SheetName</c>; may be <see langword="null"/> or empty when the source has a single stream.</param>
+        /// <param name="sheetName">Sheet name from the importer entry.</param>
+        /// <param name="values">Whether cells come raw (configs) or as displayed (translations); sources without formatting ignore it.</param>
+        /// <param name="rows">Rows on success, header first; rows may be shorter than the header. <see langword="null"/> on failure.</param>
         /// <param name="error">Human-readable error on failure; <see langword="null"/> on success.</param>
-        /// <returns>CSV payload on success; <see langword="null"/> on failure (in which case <paramref name="error"/> is set).</returns>
-        string Fetch(string sheetName, out string error);
+        /// <returns><see langword="true"/> when the sheet was read.</returns>
+        public bool TryFetch(string sheetName, ECellValues values, out List<List<string>> rows, out string error);
     }
 }

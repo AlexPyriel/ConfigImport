@@ -1,5 +1,51 @@
 # Changelog
 
+## [2.0.0] - 2026-11-23
+
+Breaking release: new data source contract, Google Sheets API instead of the `gviz` endpoint, and strict all-or-nothing
+imports.
+
+### Changed
+
+- `IDataSource.TryFetch(sheetName, ECellValues, out rows, out error)` replaces `Fetch`; sources return rows.
+- `GoogleSheetsDataSource` reads through the Google Sheets API with an API key kept outside the asset
+  (`GDF_GOOGLE_SHEETS_API_KEY` or EditorPrefs); configs get raw cell values.
+- `GoogleSheetsOAuthDataSource` signs in with PKCE on `127.0.0.1`; the client secret is kept outside the asset
+  (`GDF_GOOGLE_OAUTH_CLIENT_SECRET` or EditorPrefs) and is optional.
+- `LocalCsvDataSource` maps each sheet name to its own CSV file.
+- `CsvParser.TryParse` replaces `Parse` and reports malformed input.
+- `ReflectionFieldMapper.BuildFieldMap` and `PopulateFields` take error lists and default values.
+- `ConfigImportRunner` runs importers; the menu and CLI use it.
+- `SheetEntry.AllowEmpty`.
+- Depends on `com.gdf.config-repository >= 1.2.0`, `com.unity.addressables` and `com.unity.nuget.newtonsoft-json`;
+  no longer depends on `com.gdf.addressable-asset-loader`.
+
+### Fixed
+
+- A failed import no longer clears or partly rewrites repositories; asset files stay untouched.
+- An unknown tab is an error instead of silently returning the first tab.
+- Errors (empty sheet, missing key column, bad key, no importers) fail the run and the CLI exit code.
+- Typed `AssetReference` fields no longer crash the import; a converter or cell exception is a cell error.
+- Formatted values (percentages, thousands separators, merged headers) no longer reach configs.
+- Unknown columns, base-class private fields and fields without columns are handled instead of silently zeroed.
+- An empty cell keeps the field initializer.
+- Duplicate keys are an error.
+- An unclosed quote or a row wider than the header is an error with its line number.
+- Each local CSV sheet reads its own file.
+- Being offline no longer deletes the OAuth sign-in; batch mode no longer waits for a browser.
+- A silent connection no longer freezes the editor during sign-in.
+- Sprites sliced from a texture are found.
+- Undefined enum numbers (`999`) are rejected; flags accept combinations of defined bits.
+- Spaces around keys and headers are trimmed.
+- An empty list element no longer shifts the elements after it.
+- The client secret and API key no longer live in assets.
+- Two sheets filling one repository are an error.
+- HTTP replies are decoded as UTF-8 explicitly.
+- Google requests go through `UnityWebRequest`, which falls back to IPv4: on a network with broken IPv6 the old
+  `HttpWebRequest` path timed out on every sheet.
+- `255,0,0,1` is opaque.
+- Assets inside addressable folders are found.
+
 ## [1.0.0] - 2026-11-01
 
 Initial public release.

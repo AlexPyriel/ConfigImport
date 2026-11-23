@@ -3,25 +3,25 @@ using System.Collections.Generic;
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Structured outcome of a single importer run. Returned by every reload entry point so callers
-    /// (inspector, menu item, batch-mode CLI) can distinguish between a clean run, partial import and
-    /// a hard failure.
+    /// Outcome of an import run. Returned by every reload entry point so callers (inspector, menu item, batch-mode
+    /// CLI) can tell a clean run from a failure. A run with any error writes nothing.
     /// </summary>
     public struct ImportResult
     {
-        /// <summary>Whether every requested sheet was fetched and parsed without a hard error.</summary>
+        /// <summary>Whether the run had no errors and its data was written.</summary>
         public bool Success;
 
-        /// <summary>Number of rows successfully written into target repositories across all sheets.</summary>
+        /// <summary>Number of rows written into target repositories.</summary>
         public int RowsImported;
 
-        /// <summary>Number of rows skipped (missing key column, unknown column, converter failure).</summary>
+        /// <summary>Number of fully blank rows ignored.</summary>
         public int RowsSkipped;
 
-        /// <summary>Human-readable error messages collected during the run. Empty on a fully successful import.</summary>
+        /// <summary>Human-readable error messages. Empty on success.</summary>
         public List<string> Errors;
 
-        /// <summary>Returns an empty success result with an initialized error list.</summary>
+        /// <summary>Returns an empty result with an initialized error list.</summary>
+        /// <returns>Result with no rows and no errors.</returns>
         public static ImportResult Empty()
         {
             return new ImportResult

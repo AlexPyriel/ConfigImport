@@ -1,8 +1,8 @@
 {
   "name": "com.gdf.config-import",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "displayName": "GDF Config Import",
-  "description": "Editor-time pipeline that imports CSV / Google Sheets data into com.gdf.config-repository targets. Reflection-based field mapping, SO-based value converters, pluggable data sources (public Google Sheets, OAuth2, local CSV).",
+  "description": "Editor-time pipeline that imports Google Sheets or CSV data into com.gdf.config-repository targets. All-or-nothing writes, reflection-based field mapping, SO-based value converters, pluggable data sources (Google Sheets API with an API key or OAuth2 with PKCE, local CSV files).",
   "unity": "6000.0",
   "author": {
     "name": "GDF"
@@ -19,7 +19,8 @@
     "editor"
   ],
   "dependencies": {
-    "com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v1.1.0",
-    "com.gdf.addressable-asset-loader": "https://github.com/AlexPyriel/AddressableAssetLoader.git#v1.0.0"
+    "com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v1.2.0",
+    "com.unity.addressables": "2.8.1",
+    "com.unity.nuget.newtonsoft-json": "3.2.1"
   }
 }

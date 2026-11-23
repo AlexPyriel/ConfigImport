@@ -28,7 +28,12 @@ namespace GDF.ConfigImport.Tests
             Assume.That(fixture, Is.Not.Null, "Fixture CSV must exist at " + FIXTURE_RELATIVE_PATH);
 
             _dataSource = ScriptableObject.CreateInstance<LocalCsvDataSource>();
-            SetSerializedObjectField(_dataSource, "_asset", fixture);
+            SerializedObject source = new SerializedObject(_dataSource);
+            SerializedProperty files = source.FindProperty("_sheets");
+            files.arraySize = 1;
+            files.GetArrayElementAtIndex(0).FindPropertyRelative("SheetName").stringValue = "items";
+            files.GetArrayElementAtIndex(0).FindPropertyRelative("Csv").objectReferenceValue = fixture;
+            source.ApplyModifiedPropertiesWithoutUndo();
 
             _repository = ScriptableObject.CreateInstance<ItemsRepository>();
 

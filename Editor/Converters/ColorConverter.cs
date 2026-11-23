@@ -84,19 +84,25 @@ namespace GDF.ConfigImport
                 }
 
                 channels[i] = channel;
-                if (channel > 1f)
+                if (i < 3 && channel > 1f)
                 {
                     anyAbove1 = true;
                 }
             }
 
-            // Any component above 1 implies 0..255 notation; normalize.
+            // A colour channel above 1 means 0..255 notation for the colour. Alpha is judged on its own: "255,0,0,1"
+            // is opaque red, "255,0,0,128" is half transparent.
             if (anyAbove1)
             {
-                for (int i = 0; i < parts.Length; i++)
+                for (int i = 0; i < 3; i++)
                 {
                     channels[i] /= 255f;
                 }
+            }
+
+            if (channels[3] > 1f)
+            {
+                channels[3] /= 255f;
             }
 
             result = new Color(channels[0], channels[1], channels[2], channels[3]);

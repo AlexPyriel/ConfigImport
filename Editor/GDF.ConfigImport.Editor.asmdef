@@ -3,7 +3,6 @@
     "rootNamespace": "GDF.ConfigImport",
     "references": [
         "GDF.ConfigRepository",
-        "GDF.AddressableAssetLoader",
         "Unity.Addressables",
         "Unity.Addressables.Editor"
     ],

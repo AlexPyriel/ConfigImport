@@ -1,54 +1,58 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Data source for private Google spreadsheets. Uses OAuth 2.0 Installed-App flow with the loopback
-    /// redirect strategy recommended by Google for desktop apps. Tokens are stored in
-    /// <see cref="EditorPrefs"/> keyed by the configured OAuth client id, so a studio can share a single
-    /// client across the team while each developer signs in once per machine.
+    /// Data source for private Google spreadsheets, read through the Google Sheets API after an OAuth 2.0 desktop
+    /// sign-in with PKCE and a loopback redirect, as Google recommends for desktop apps.
     /// <para>
-    /// First use opens the system browser with a Google consent screen. The flow listens on
-    /// <c>http://localhost:{port}</c> for the one-shot redirect, exchanges the authorization code for
-    /// an access + refresh token, and persists both. Subsequent fetches refresh the access token when
-    /// needed without reopening the browser.
+    /// The client id lives in the asset. The client secret does not: enter it on the inspector (kept in this
+    /// machine's EditorPrefs) or set <c>GDF_GOOGLE_OAUTH_CLIENT_SECRET</c>; it is optional when the client does not
+    /// need one. The refresh token is kept in EditorPrefs per client id, so each developer signs in once per machine.
+    /// A refresh token is dropped only when Google rejects it (<c>invalid_grant</c>), never because the network is
+    /// down. Batch mode never opens a browser: sign in from the editor first.
     /// </para>
     /// </summary>
     [CreateAssetMenu(menuName = "GDF/Config Import/Data Source/Google Sheets (OAuth2)", fileName = "GoogleSheetsOAuthDataSource", order = 2)]
     public sealed class GoogleSheetsOAuthDataSource : ScriptableObject, IDataSource
     {
-        private const string DOWNLOAD_URL_FORMAT = "https://docs.google.com/spreadsheets/d/{0}/gviz/tq?tqx=out:csv&sheet={1}";
         private const string OPEN_URL_FORMAT = "https://docs.google.com/spreadsheets/d/{0}";
         private const string AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
         private const string TOKEN_URL = "https://oauth2.googleapis.com/token";
         private const string SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
-        private const string TOKEN_PREFS_PREFIX = "GDF.ConfigImport.OAuth.";
+        private static readonly TimeSpan ConsentTimeout = TimeSpan.FromMinutes(2);
 
         [SerializeField]
         [Tooltip("Google Spreadsheet ID. Pulled from the URL between /d/ and /edit.")]
         private string _spreadsheetId;
 
         [SerializeField]
-        [Tooltip("OAuth 2.0 Client ID (Desktop Application type) from Google Cloud Console.")]
+        [Tooltip("OAuth 2.0 Client ID (Desktop app type) from Google Cloud Console. Not a secret.")]
         private string _clientId;
 
         [SerializeField]
-        [Tooltip("OAuth 2.0 Client Secret matching the client id above.")]
-        private string _clientSecret;
-
-        [SerializeField]
-        [Tooltip("Localhost TCP port used to receive the OAuth redirect. Any free port works; pick one not already in use on dev machines.")]
-        private int _loopbackPort = 8765;
+        [Tooltip("Loopback port for the sign-in redirect. 0 picks a free port, as Google recommends.")]
+        private int _loopbackPort;
 
         /// <summary>Spreadsheet id configured in the inspector.</summary>
         public string SpreadsheetId => _spreadsheetId;
+
+        /// <summary>OAuth client id configured in the inspector.</summary>
+        public string ClientId => _clientId;
+
+        internal ISheetsHttp Http { get; set; } = new WebRequestSheetsHttp();
+
+        internal ITokenStore Tokens { get; set; } = new EditorPrefsTokenStore();
+
+        internal Func<string, string> ClientSecretProvider { get; set; } = GoogleCredentials.ClientSecret;
+
+        internal Func<bool> IsBatchMode { get; set; } = () => Application.isBatchMode;
 
         /// <inheritdoc />
         public string Describe()
@@ -65,308 +69,183 @@ namespace GDF.ConfigImport
         }
 
         /// <inheritdoc />
-        public string Fetch(string sheetName, out string error)
+        public bool TryFetch(string sheetName, ECellValues values, out List<List<string>> rows, out string error)
         {
+            rows = null;
             if (string.IsNullOrEmpty(_spreadsheetId))
             {
                 error = "GoogleSheetsOAuthDataSource has no spreadsheet id assigned.";
-                return null;
+                return false;
             }
 
-            if (string.IsNullOrEmpty(_clientId) || string.IsNullOrEmpty(_clientSecret))
+            if (string.IsNullOrEmpty(_clientId))
             {
-                error = "GoogleSheetsOAuthDataSource requires a client id and client secret from Google Cloud Console (Desktop Application).";
-                return null;
+                error = "GoogleSheetsOAuthDataSource requires an OAuth client id (Desktop app) from Google Cloud Console.";
+                return false;
             }
 
-            if (string.IsNullOrEmpty(sheetName))
+            if (string.IsNullOrWhiteSpace(sheetName))
             {
                 error = "GoogleSheetsOAuthDataSource requires a non-empty sheet name for the entry.";
-                return null;
+                return false;
             }
 
             string accessToken = EnsureAccessToken(out error);
             if (accessToken == null)
-            {
-                return null;
-            }
+                return false;
 
-            string url = string.Format(
-                DOWNLOAD_URL_FORMAT,
-                _spreadsheetId,
-                UnityEngine.Networking.UnityWebRequest.EscapeURL(sheetName).Replace("+", "%20"));
-
-            try
-            {
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-                request.Headers.Add("Authorization", "Bearer " + accessToken);
-
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                using (StreamReader reader = new StreamReader(response.GetResponseStream() ?? throw new InvalidOperationException("Response stream was null.")))
-                {
-                    error = null;
-                    return reader.ReadToEnd();
-                }
-            }
-            catch (WebException ex)
-            {
-                error = $"HTTP error fetching {url}: {ex.Message}";
-                return null;
-            }
+            string sheet = sheetName.Trim();
+            HttpResponse response = Http.Send(SheetsApi.ValuesUrl(_spreadsheetId, sheet, values, null), null, accessToken);
+            return SheetsApi.TryReadValues(response, sheet, out rows, out error);
         }
+
+        /// <summary>Forgets this machine's sign-in for the client id; the next fetch asks to sign in again.</summary>
+        public void SignOut() => Tokens.DeleteRefreshToken(_clientId);
 
         private string EnsureAccessToken(out string error)
         {
-            string refreshToken = EditorPrefs.GetString(RefreshTokenKey(), string.Empty);
+            string refreshToken = Tokens.GetRefreshToken(_clientId);
             if (!string.IsNullOrEmpty(refreshToken))
             {
-                string refreshed = RefreshAccessToken(refreshToken, out error);
-                if (refreshed != null)
-                {
-                    return refreshed;
-                }
+                HttpResponse response = Http.Send(TOKEN_URL, Form(
+                    ("client_id", _clientId),
+                    ("client_secret", ClientSecretProvider(_clientId)),
+                    ("refresh_token", refreshToken),
+                    ("grant_type", "refresh_token")), null);
 
-                // Refresh failed (user revoked, expired): fall through to a fresh consent.
-                EditorPrefs.DeleteKey(RefreshTokenKey());
-            }
-
-            return StartConsentFlow(out error);
-        }
-
-        private string RefreshAccessToken(string refreshToken, out string error)
-        {
-            string body = string.Join("&", new[]
-            {
-                "client_id=" + Uri.EscapeDataString(_clientId),
-                "client_secret=" + Uri.EscapeDataString(_clientSecret),
-                "refresh_token=" + Uri.EscapeDataString(refreshToken),
-                "grant_type=refresh_token",
-            });
-
-            string response = PostForm(TOKEN_URL, body, out error);
-            if (response == null)
-            {
-                return null;
-            }
-
-            return ExtractJsonString(response, "access_token");
-        }
-
-        private string StartConsentFlow(out string error)
-        {
-            string redirectUri = $"http://localhost:{_loopbackPort}";
-            string state = Guid.NewGuid().ToString("N");
-
-            string authUrl = AUTH_URL + "?" + string.Join("&", new[]
-            {
-                "client_id=" + Uri.EscapeDataString(_clientId),
-                "redirect_uri=" + Uri.EscapeDataString(redirectUri),
-                "response_type=code",
-                "scope=" + Uri.EscapeDataString(SCOPE),
-                "access_type=offline",
-                "prompt=consent",
-                "state=" + state,
-            });
-
-            Application.OpenURL(authUrl);
-
-            string code = WaitForLoopbackCode(_loopbackPort, state, out error);
-            if (code == null)
-            {
-                return null;
-            }
-
-            string body = string.Join("&", new[]
-            {
-                "client_id=" + Uri.EscapeDataString(_clientId),
-                "client_secret=" + Uri.EscapeDataString(_clientSecret),
-                "code=" + Uri.EscapeDataString(code),
-                "redirect_uri=" + Uri.EscapeDataString(redirectUri),
-                "grant_type=authorization_code",
-            });
-
-            string response = PostForm(TOKEN_URL, body, out error);
-            if (response == null)
-            {
-                return null;
-            }
-
-            string refreshToken = ExtractJsonString(response, "refresh_token");
-            if (!string.IsNullOrEmpty(refreshToken))
-            {
-                EditorPrefs.SetString(RefreshTokenKey(), refreshToken);
-            }
-
-            return ExtractJsonString(response, "access_token");
-        }
-
-        private static string PostForm(string url, string body, out string error)
-        {
-            try
-            {
-                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
-                request.Method = "POST";
-                request.ContentType = "application/x-www-form-urlencoded";
-                byte[] payload = Encoding.UTF8.GetBytes(body);
-                request.ContentLength = payload.Length;
-
-                using (Stream stream = request.GetRequestStream())
-                {
-                    stream.Write(payload, 0, payload.Length);
-                }
-
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                using (StreamReader reader = new StreamReader(response.GetResponseStream() ?? throw new InvalidOperationException("Response stream was null.")))
+                if (TryReadToken(response, "access_token", out string accessToken))
                 {
                     error = null;
-                    return reader.ReadToEnd();
-                }
-            }
-            catch (WebException ex)
-            {
-                string details = string.Empty;
-                if (ex.Response != null)
-                {
-                    using (StreamReader reader = new StreamReader(ex.Response.GetResponseStream() ?? Stream.Null))
-                    {
-                        details = reader.ReadToEnd();
-                    }
+                    return accessToken;
                 }
 
-                error = $"OAuth token endpoint failed: {ex.Message}. Body: {details}";
+                if (!IsInvalidGrant(response))
+                {
+                    // Offline, a timeout or a server hiccup: keep the sign-in and report the problem.
+                    error = response.Status == 0
+                        ? $"Could not reach Google to refresh the sign-in: {response.TransportError}"
+                        : $"Google refused to refresh the sign-in ({response.Status}): {SheetsApi.ErrorMessage(response.Body)}";
+                    return null;
+                }
+
+                Tokens.DeleteRefreshToken(_clientId);
+            }
+
+            if (IsBatchMode())
+            {
+                error = "No Google sign-in on this machine. Batch mode cannot open a browser: run one import from the editor to sign in.";
                 return null;
             }
+
+            return SignIn(out error);
         }
 
-        private static string WaitForLoopbackCode(int port, string expectedState, out string error)
+        private string SignIn(out string error)
         {
-            TcpListener listener = new TcpListener(IPAddress.Loopback, port);
+            TcpListener listener = new TcpListener(IPAddress.Loopback, Mathf.Max(0, _loopbackPort));
             try
             {
                 listener.Start();
             }
-            catch (SocketException ex)
+            catch (SocketException exception)
             {
-                error = $"Could not bind loopback port {port} for the OAuth redirect: {ex.Message}";
+                error = $"Could not open loopback port {_loopbackPort} for the sign-in redirect: {exception.Message}";
                 return null;
             }
 
-            // Wait up to 2 minutes for the user to approve.
-            IAsyncResult acceptResult = listener.BeginAcceptSocket(null, null);
-            if (!acceptResult.AsyncWaitHandle.WaitOne(TimeSpan.FromMinutes(2)))
+            try
+            {
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                string redirectUri = $"http://127.0.0.1:{port}";
+                string state = Guid.NewGuid().ToString("N");
+                string verifier = Pkce.CreateVerifier();
+
+                Application.OpenURL(AUTH_URL + "?" + Form(
+                    ("client_id", _clientId),
+                    ("redirect_uri", redirectUri),
+                    ("response_type", "code"),
+                    ("scope", SCOPE),
+                    ("access_type", "offline"),
+                    ("prompt", "consent"),
+                    ("state", state),
+                    ("code_challenge", Pkce.Challenge(verifier)),
+                    ("code_challenge_method", "S256")));
+
+                string code = LoopbackReceiver.WaitForCode(listener, state, ConsentTimeout, ShowWaitingProgress, out error);
+                if (code == null)
+                    return null;
+
+                HttpResponse response = Http.Send(TOKEN_URL, Form(
+                    ("client_id", _clientId),
+                    ("client_secret", ClientSecretProvider(_clientId)),
+                    ("code", code),
+                    ("code_verifier", verifier),
+                    ("redirect_uri", redirectUri),
+                    ("grant_type", "authorization_code")), null);
+
+                if (TryReadToken(response, "refresh_token", out string refreshToken))
+                    Tokens.SetRefreshToken(_clientId, refreshToken);
+
+                if (TryReadToken(response, "access_token", out string accessToken))
+                {
+                    error = null;
+                    return accessToken;
+                }
+
+                error = $"Google sign-in failed ({response.Status}): {SheetsApi.ErrorMessage(response.Body ?? response.TransportError)}";
+                return null;
+            }
+            finally
             {
                 listener.Stop();
-                error = "Timed out waiting for the OAuth consent redirect.";
-                return null;
-            }
-
-            using (Socket socket = listener.EndAcceptSocket(acceptResult))
-            {
-                listener.Stop();
-
-                byte[] buffer = new byte[4096];
-                int read = socket.Receive(buffer);
-                string request = Encoding.UTF8.GetString(buffer, 0, read);
-
-                string firstLine = request.Split('\n')[0];
-                int qmark = firstLine.IndexOf('?');
-                int space = firstLine.IndexOf(' ', qmark + 1);
-                string queryString = (qmark >= 0 && space > qmark) ? firstLine.Substring(qmark + 1, space - qmark - 1) : string.Empty;
-
-                Dictionary<string, string> query = ParseQueryString(queryString);
-                string response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n" +
-                                  "<html><body><h2>Authorization received.</h2><p>You can close this tab and return to Unity.</p></body></html>";
-                byte[] responseBytes = Encoding.UTF8.GetBytes(response);
-                socket.Send(responseBytes);
-
-                if (query.TryGetValue("error", out string err))
-                {
-                    error = $"OAuth consent returned error: {err}.";
-                    return null;
-                }
-
-                if (!query.TryGetValue("state", out string state) || state != expectedState)
-                {
-                    error = "OAuth consent redirect carried a mismatched state parameter.";
-                    return null;
-                }
-
-                if (!query.TryGetValue("code", out string code) || string.IsNullOrEmpty(code))
-                {
-                    error = "OAuth consent redirect did not include an authorization code.";
-                    return null;
-                }
-
-                error = null;
-                return code;
+                EditorUtility.ClearProgressBar();
             }
         }
 
-        private static Dictionary<string, string> ParseQueryString(string query)
+        private static bool ShowWaitingProgress() =>
+            EditorUtility.DisplayCancelableProgressBar("Google sign-in", "Finish the sign-in in your browser…", 0.5f);
+
+        private static bool TryReadToken(HttpResponse response, string field, out string token)
         {
-            Dictionary<string, string> result = new Dictionary<string, string>();
-            if (string.IsNullOrEmpty(query))
+            token = null;
+            if (response.Status != 200)
+                return false;
+
+            try
             {
-                return result;
+                token = (string)JObject.Parse(response.Body ?? string.Empty)[field];
+            }
+            catch (Exception)
+            {
+                return false;
             }
 
-            foreach (string pair in query.Split('&'))
-            {
-                int eq = pair.IndexOf('=');
-                if (eq <= 0)
-                {
-                    continue;
-                }
-
-                string key = Uri.UnescapeDataString(pair.Substring(0, eq));
-                string value = Uri.UnescapeDataString(pair.Substring(eq + 1));
-                result[key] = value;
-            }
-
-            return result;
+            return !string.IsNullOrEmpty(token);
         }
 
-        // Lightweight JSON string extractor sufficient for the OAuth response payload. Avoids a JSON
-        // dependency because the editor assembly already pulls in enough transitive deps and the
-        // payload shape is stable and small.
-        private static string ExtractJsonString(string json, string key)
+        private static bool IsInvalidGrant(HttpResponse response)
         {
-            if (string.IsNullOrEmpty(json) || string.IsNullOrEmpty(key))
-            {
-                return null;
-            }
+            if (response.Status != 400 || string.IsNullOrEmpty(response.Body))
+                return false;
 
-            string needle = "\"" + key + "\"";
-            int start = json.IndexOf(needle, StringComparison.Ordinal);
-            if (start < 0)
+            try
             {
-                return null;
+                return (string)JObject.Parse(response.Body)["error"] == "invalid_grant";
             }
-
-            int colon = json.IndexOf(':', start + needle.Length);
-            if (colon < 0)
+            catch (Exception)
             {
-                return null;
+                return false;
             }
-
-            int firstQuote = json.IndexOf('"', colon + 1);
-            if (firstQuote < 0)
-            {
-                return null;
-            }
-
-            int secondQuote = json.IndexOf('"', firstQuote + 1);
-            if (secondQuote < 0)
-            {
-                return null;
-            }
-
-            return json.Substring(firstQuote + 1, secondQuote - firstQuote - 1);
         }
 
-        private string RefreshTokenKey()
+        private static string Form(params (string Name, string Value)[] fields)
         {
-            return TOKEN_PREFS_PREFIX + (_clientId ?? "unassigned") + ".refresh_token";
+            List<string> pairs = new List<string>();
+            foreach ((string fieldName, string value) in fields)
+                if (!string.IsNullOrEmpty(value))
+                    pairs.Add(fieldName + "=" + Uri.EscapeDataString(value));
+
+            return string.Join("&", pairs);
         }
     }
 }

@@ -1,13 +1,13 @@
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Resolves a sprite by name through <see cref="AssetDatabase.FindAssets"/>. Matches on asset
-    /// name (not file path); if multiple sprites share the name the first match is returned and a
-    /// warning is logged. Intended for authoring workflows where a designer types the sprite name in
-    /// the spreadsheet.
+    /// Resolves a sprite by its name, including sprites sliced from a texture (sprite mode Multiple), which are
+    /// sub-assets of the texture. When several sprites share the name the first match is used and a warning is
+    /// logged. Intended for authoring workflows where a designer types the sprite name in the spreadsheet.
     /// </summary>
     [CreateAssetMenu(menuName = "GDF/Config Import/Converter/Sprite", fileName = "SpriteConverter", order = 1)]
     public sealed class SpriteConverter : ConfigValueConverter<Sprite>
@@ -17,55 +17,39 @@ namespace GDF.ConfigImport
         {
             result = null;
             error = null;
-
-            if (string.IsNullOrEmpty(raw))
+            string name = raw?.Trim();
+            if (string.IsNullOrEmpty(name))
             {
                 error = "Sprite cell is empty.";
                 return false;
             }
 
-            string name = raw.Trim();
-            string[] guids = AssetDatabase.FindAssets($"{name} t:Sprite");
-            if (guids == null || guids.Length == 0)
+            List<Sprite> matches = new List<Sprite>();
+            HashSet<string> visited = new HashSet<string>();
+            // "t:Sprite" finds every texture that holds sprites; a sliced sprite's own name is not searchable.
+            foreach (string guid in AssetDatabase.FindAssets("t:Sprite"))
             {
-                error = $"No Sprite asset with name '{name}' found via AssetDatabase.";
-                return false;
-            }
-
-            Sprite firstMatch = null;
-            int exactMatches = 0;
-
-            for (int i = 0; i < guids.Length; i++)
-            {
-                string path = AssetDatabase.GUIDToAssetPath(guids[i]);
-                Sprite candidate = AssetDatabase.LoadAssetAtPath<Sprite>(path);
-                if (candidate == null)
-                {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!visited.Add(path))
                     continue;
-                }
 
-                if (candidate.name == name)
+                foreach (Object asset in AssetDatabase.LoadAllAssetsAtPath(path))
                 {
-                    exactMatches++;
-                    if (firstMatch == null)
-                    {
-                        firstMatch = candidate;
-                    }
+                    if (asset is Sprite sprite && sprite.name == name)
+                        matches.Add(sprite);
                 }
             }
 
-            if (firstMatch == null)
+            if (matches.Count == 0)
             {
-                error = $"Found sprites for '{name}' via AssetDatabase, but none match the name exactly.";
+                error = $"No Sprite named '{name}' was found.";
                 return false;
             }
 
-            if (exactMatches > 1)
-            {
-                Debug.LogWarning($"[SpriteConverter] Multiple sprites share the name '{name}' — using the first match.");
-            }
+            if (matches.Count > 1)
+                Debug.LogWarning($"[SpriteConverter] {matches.Count} sprites are named '{name}'; using the first match.");
 
-            result = firstMatch;
+            result = matches[0];
             return true;
         }
     }

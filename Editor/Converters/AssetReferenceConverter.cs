@@ -1,4 +1,5 @@
-using UnityEditor;
+using System;
+using System.Collections.Generic;
 using UnityEditor.AddressableAssets;
 using UnityEditor.AddressableAssets.Settings;
 using UnityEngine;
@@ -7,27 +8,35 @@ using UnityEngine.AddressableAssets;
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Converts a CSV cell into a generic <see cref="AssetReference"/>. The cell is interpreted as an
-    /// Addressables address: the converter looks the address up in the active Addressables settings
-    /// and builds a reference pointing at the matched entry's GUID. Addresses that do not exist in
-    /// the project emit a conversion error.
+    /// Converts a cell holding an Addressables address into an <see cref="AssetReference"/> of the field's own type
+    /// (<see cref="AssetReferenceGameObject"/>, <see cref="AssetReferenceSprite"/>, …). Addresses of assets inside an
+    /// addressable folder (<c>folder/sub/asset.prefab</c>) are found too. Unknown addresses are a conversion error.
     /// </summary>
     [CreateAssetMenu(menuName = "GDF/Config Import/Converter/Asset Reference", fileName = "AssetReferenceConverter", order = 2)]
-    public sealed class AssetReferenceConverter : ConfigValueConverter<AssetReference>
+    public sealed class AssetReferenceConverter : ConfigValueConverter
     {
         /// <inheritdoc />
-        protected override bool TryConvertTyped(string raw, out AssetReference result, out string error)
+        public override Type TargetType => typeof(AssetReference);
+
+        /// <inheritdoc />
+        public override bool TryConvert(Type fieldType, string raw, out object result, out string error)
         {
             result = null;
             error = null;
+            Type referenceType = fieldType ?? typeof(AssetReference);
+            if (!typeof(AssetReference).IsAssignableFrom(referenceType))
+            {
+                error = $"AssetReferenceConverter expects an AssetReference field, got {referenceType.Name}.";
+                return false;
+            }
 
-            if (string.IsNullOrEmpty(raw))
+            string address = raw?.Trim();
+            if (string.IsNullOrEmpty(address))
             {
                 error = "AssetReference cell is empty.";
                 return false;
             }
 
-            string address = raw.Trim();
             AddressableAssetSettings settings = AddressableAssetSettingsDefaultObject.Settings;
             if (settings == null)
             {
@@ -35,33 +44,34 @@ namespace GDF.ConfigImport
                 return false;
             }
 
-            AddressableAssetEntry entry = FindEntryByAddress(settings, address);
-            if (entry == null)
+            string guid = FindGuidByAddress(settings, address);
+            if (guid == null)
             {
                 error = $"Addressable address '{address}' was not found in the project settings.";
                 return false;
             }
 
-            result = new AssetReference(entry.guid);
-            return true;
+            try
+            {
+                result = Activator.CreateInstance(referenceType, guid);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = $"Could not create {referenceType.Name} for '{address}': {exception.Message}";
+                return false;
+            }
         }
 
-        private static AddressableAssetEntry FindEntryByAddress(AddressableAssetSettings settings, string address)
+        private static string FindGuidByAddress(AddressableAssetSettings settings, string address)
         {
-            foreach (AddressableAssetGroup group in settings.groups)
+            // GetAllAssets expands addressable folders into their assets, addressed as "folder/relative/path".
+            List<AddressableAssetEntry> entries = new List<AddressableAssetEntry>();
+            settings.GetAllAssets(entries, false);
+            foreach (AddressableAssetEntry entry in entries)
             {
-                if (group == null)
-                {
-                    continue;
-                }
-
-                foreach (AddressableAssetEntry entry in group.entries)
-                {
-                    if (entry != null && entry.address == address)
-                    {
-                        return entry;
-                    }
-                }
+                if (entry != null && entry.address == address)
+                    return entry.guid;
             }
 
             return null;

@@ -1,298 +1,228 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using ConfigRepository;
+using UnityEngine;
 
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Reflection utility that matches CSV columns onto the public and private instance fields of a
-    /// config type by name, applies registered converters for complex field types, and writes the
-    /// parsed values via <see cref="FieldInfo.SetValue"/>. Primitive fields (`int`, `float`, `bool`,
-    /// `string`, `enum`) are converted inline; anything else is routed through <see cref="IConfigValueConverter"/>.
+    /// Matches sheet columns onto the fields Unity serializes on a config type (public fields and
+    /// <see cref="SerializeField"/> fields, including private fields of base classes) and writes parsed cells into
+    /// them. Primitive and enum fields are converted inline; anything else goes through an
+    /// <see cref="IConfigValueConverter"/>. Every problem is reported as an error, never as a silently skipped value.
     /// </summary>
     public static class ReflectionFieldMapper
     {
-        private const BindingFlags FIELD_BINDING_FLAGS = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        /// <summary>Columns whose header starts with this prefix are notes for people and are not imported.</summary>
+        public const string NOTE_COLUMN_PREFIX = "#";
 
-        /// <summary>
-        /// Parses the key value from <paramref name="rawKey"/> into the type of the target repository key.
-        /// Primitive keys and enum keys are handled inline.
-        /// </summary>
+        private const BindingFlags DECLARED_INSTANCE = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
+        /// <summary>Parses the key cell, trimmed, into the repository key type.</summary>
         /// <param name="keyType">Type of the repository key.</param>
-        /// <param name="rawKey">Raw CSV cell holding the key.</param>
+        /// <param name="rawKey">Raw cell holding the key.</param>
         /// <param name="result">Boxed parsed key on success.</param>
         /// <param name="error">Human-readable error on failure.</param>
         /// <returns><see langword="true"/> on success.</returns>
         public static bool TryParseKey(Type keyType, string rawKey, out object result, out string error)
         {
+            result = null;
             if (keyType == null)
             {
-                result = null;
                 error = "Key type is null.";
                 return false;
             }
 
-            if (string.IsNullOrEmpty(rawKey))
+            string key = rawKey?.Trim();
+            if (string.IsNullOrEmpty(key))
             {
-                result = null;
                 error = "Key cell is empty.";
                 return false;
             }
 
-            if (TryParsePrimitive(keyType, rawKey, out result, out error))
+            if (!PrimitiveParser.IsPrimitive(keyType))
             {
-                return true;
+                error = $"Key type {keyType.Name} is not supported; use a string, number or enum key.";
+                return false;
             }
 
-            return false;
+            return PrimitiveParser.TryParse(keyType, key, out result, out error);
         }
 
-        /// <summary>
-        /// Builds a map of column index -> target field for a given config type and header row.
-        /// Columns without a matching field are ignored silently; this is on purpose so a spreadsheet
-        /// can carry extra authoring columns the game does not consume.
-        /// </summary>
-        /// <param name="configType">Type of the config wrapper.</param>
-        /// <param name="header">Header row from the CSV (column names).</param>
-        /// <param name="keyColumnName">Name of the key column; it is excluded from the field map because the key is passed to <c>TrySet</c> separately.</param>
-        /// <returns>Pairs of column index and matched field.</returns>
-        public static List<(int ColumnIndex, FieldInfo Field)> BuildFieldMap(Type configType, List<string> header, string keyColumnName)
+        /// <summary>Finds the serialized field named like a column, searching the config type and its base classes.</summary>
+        /// <param name="configType">Config wrapper type.</param>
+        /// <param name="name">Column name, already trimmed.</param>
+        /// <returns>The field, or <see langword="null"/> when the type has no serialized field with that name.</returns>
+        public static FieldInfo FindField(Type configType, string name)
         {
-            List<(int, FieldInfo)> map = new List<(int, FieldInfo)>();
-            if (configType == null || header == null)
+            for (Type type = configType; type != null && type != typeof(object); type = type.BaseType)
             {
-                return map;
-            }
+                if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Config<>))
+                    break;
 
-            FieldInfo[] fields = configType.GetFields(FIELD_BINDING_FLAGS);
-            for (int col = 0; col < header.Count; col++)
-            {
-                string columnName = (header[col] ?? string.Empty).Trim();
-                if (columnName.Length == 0)
+                foreach (FieldInfo field in type.GetFields(DECLARED_INSTANCE))
                 {
-                    continue;
-                }
-
-                if (!string.IsNullOrEmpty(keyColumnName) && string.Equals(columnName, keyColumnName, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                for (int f = 0; f < fields.Length; f++)
-                {
-                    if (string.Equals(fields[f].Name, columnName, StringComparison.Ordinal))
-                    {
-                        map.Add((col, fields[f]));
-                        break;
-                    }
-                }
-            }
-
-            return map;
-        }
-
-        /// <summary>
-        /// Writes the given row into <paramref name="target"/> using <paramref name="fieldMap"/> and
-        /// the supplied converters. Primitive and enum fields are converted inline; everything else
-        /// looks up a converter whose <see cref="IConfigValueConverter.TargetType"/> is assignable
-        /// from the field type.
-        /// </summary>
-        /// <param name="target">Config instance being populated.</param>
-        /// <param name="row">Row cells aligned with the header width.</param>
-        /// <param name="fieldMap">Column -> field pairs produced by <see cref="BuildFieldMap"/>.</param>
-        /// <param name="converters">Available value converters. May be <see langword="null"/>.</param>
-        /// <param name="errors">List that accumulates per-cell error messages. Not nullable.</param>
-        /// <returns><see langword="true"/> when the row was written without any field-level error.</returns>
-        public static bool PopulateFields(
-            object target,
-            List<string> row,
-            List<(int ColumnIndex, FieldInfo Field)> fieldMap,
-            List<IConfigValueConverter> converters,
-            List<string> errors)
-        {
-            bool clean = true;
-
-            for (int i = 0; i < fieldMap.Count; i++)
-            {
-                int col = fieldMap[i].ColumnIndex;
-                FieldInfo field = fieldMap[i].Field;
-                if (col >= row.Count)
-                {
-                    continue;
-                }
-
-                string raw = row[col];
-
-                if (TryParsePrimitive(field.FieldType, raw, out object parsed, out string primitiveError))
-                {
-                    field.SetValue(target, parsed);
-                    continue;
-                }
-
-                // Primitive attempt failed (empty allowed, otherwise look up converter).
-                if (string.IsNullOrEmpty(raw))
-                {
-                    continue;
-                }
-
-                IConfigValueConverter converter = PickConverter(converters, field.FieldType);
-                if (converter == null)
-                {
-                    errors.Add($"No converter registered for field '{field.Name}' of type {field.FieldType.Name} (value='{raw}'). {primitiveError}");
-                    clean = false;
-                    continue;
-                }
-
-                if (converter.TryConvert(field.FieldType, raw, out object converted, out string convError))
-                {
-                    field.SetValue(target, converted);
-                    continue;
-                }
-
-                errors.Add($"Converter {converter.GetType().Name} failed for field '{field.Name}' (value='{raw}'): {convError}");
-                clean = false;
-            }
-
-            return clean;
-        }
-
-        private static IConfigValueConverter PickConverter(List<IConfigValueConverter> converters, Type fieldType)
-        {
-            if (converters == null)
-            {
-                return null;
-            }
-
-            // Pass 1: converter TargetType exactly equals field type (strict match).
-            for (int i = 0; i < converters.Count; i++)
-            {
-                IConfigValueConverter candidate = converters[i];
-                if (candidate != null && candidate.TargetType == fieldType)
-                {
-                    return candidate;
-                }
-            }
-
-            // Pass 2: field is assignable to converter TargetType (e.g. subclass of a base).
-            for (int i = 0; i < converters.Count; i++)
-            {
-                IConfigValueConverter candidate = converters[i];
-                if (candidate != null && candidate.TargetType != null && candidate.TargetType.IsAssignableFrom(fieldType))
-                {
-                    return candidate;
+                    if (field.Name == name && IsSerialized(field))
+                        return field;
                 }
             }
 
             return null;
         }
 
-        private static bool TryParsePrimitive(Type type, string raw, out object result, out string error)
+        /// <summary>
+        /// Maps every header column except the key column and note columns onto a field. A column that matches no
+        /// field, or a repeated column, is an error.
+        /// </summary>
+        /// <param name="configType">Config wrapper type.</param>
+        /// <param name="header">Header row.</param>
+        /// <param name="keyColumnName">Key column, excluded from the map.</param>
+        /// <param name="errors">Receives one message per bad column.</param>
+        /// <returns>Pairs of column index and field.</returns>
+        public static List<(int ColumnIndex, FieldInfo Field)> BuildFieldMap(Type configType, IReadOnlyList<string> header, string keyColumnName, List<string> errors)
         {
-            error = null;
-
-            if (type == typeof(string))
+            List<(int, FieldInfo)> map = new List<(int, FieldInfo)>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int column = 0; column < header.Count; column++)
             {
-                result = raw ?? string.Empty;
-                return true;
-            }
+                string name = (header[column] ?? string.Empty).Trim();
+                if (name.Length == 0 || name.StartsWith(NOTE_COLUMN_PREFIX, StringComparison.Ordinal))
+                    continue;
 
-            if (string.IsNullOrEmpty(raw))
-            {
-                // Keep the field at its default; this is a successful no-op.
-                result = type.IsValueType ? Activator.CreateInstance(type) : null;
-                return true;
-            }
-
-            if (type == typeof(int))
-            {
-                if (int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int value))
+                if (!seen.Add(name))
                 {
-                    result = value;
-                    return true;
+                    errors.Add($"Column '{name}' appears twice.");
+                    continue;
                 }
 
-                result = 0;
-                error = $"Value '{raw}' is not a valid int.";
-                return false;
-            }
+                if (name == keyColumnName)
+                    continue;
 
-            if (type == typeof(long))
-            {
-                if (long.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long value))
+                FieldInfo field = FindField(configType, name);
+                if (field == null)
                 {
-                    result = value;
-                    return true;
+                    errors.Add($"Column '{name}' matches no serialized field of {configType.Name}. Rename it, or start the header with '{NOTE_COLUMN_PREFIX}' for a note column.");
+                    continue;
                 }
 
-                result = 0L;
-                error = $"Value '{raw}' is not a valid long.";
-                return false;
+                map.Add((column, field));
             }
 
-            if (type == typeof(float))
+            return map;
+        }
+
+        /// <summary>
+        /// Writes one row into <paramref name="target"/>. An empty cell takes the value of the same field on
+        /// <paramref name="defaults"/> (a fresh instance, so field initializers apply); an empty string cell is an
+        /// empty string. Fields without a column are not touched.
+        /// </summary>
+        /// <param name="target">Config instance being populated.</param>
+        /// <param name="defaults">Fresh instance of the config type supplying the default values.</param>
+        /// <param name="row">Row cells; may be shorter than the header.</param>
+        /// <param name="fieldMap">Column/field pairs from <see cref="BuildFieldMap"/>.</param>
+        /// <param name="converters">Available value converters; may be <see langword="null"/>.</param>
+        /// <param name="errors">Receives one message per bad cell.</param>
+        /// <returns><see langword="true"/> when every cell was written.</returns>
+        public static bool PopulateFields(
+            object target,
+            object defaults,
+            IReadOnlyList<string> row,
+            List<(int ColumnIndex, FieldInfo Field)> fieldMap,
+            IReadOnlyList<IConfigValueConverter> converters,
+            List<string> errors)
+        {
+            bool clean = true;
+            foreach ((int column, FieldInfo field) in fieldMap)
             {
-                if (float.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value))
+                string raw = column < row.Count ? row[column] ?? string.Empty : string.Empty;
+                if (!TryConvertCell(field, raw, defaults, converters, out object value, out string error))
                 {
-                    result = value;
-                    return true;
+                    errors.Add($"Field '{field.Name}' (value '{raw}'): {error}");
+                    clean = false;
+                    continue;
                 }
 
-                result = 0f;
-                error = $"Value '{raw}' is not a valid float.";
-                return false;
-            }
-
-            if (type == typeof(double))
-            {
-                if (double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double value))
-                {
-                    result = value;
-                    return true;
-                }
-
-                result = 0d;
-                error = $"Value '{raw}' is not a valid double.";
-                return false;
-            }
-
-            if (type == typeof(bool))
-            {
-                string trimmed = raw.Trim();
-                if (string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) || trimmed == "1")
-                {
-                    result = true;
-                    return true;
-                }
-
-                if (string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) || trimmed == "0")
-                {
-                    result = false;
-                    return true;
-                }
-
-                result = false;
-                error = $"Value '{raw}' is not a valid bool.";
-                return false;
-            }
-
-            if (type.IsEnum)
-            {
                 try
                 {
-                    result = Enum.Parse(type, raw, ignoreCase: true);
-                    return true;
+                    field.SetValue(target, value);
                 }
-                catch (Exception ex)
+                catch (Exception exception)
                 {
-                    result = Activator.CreateInstance(type);
-                    error = $"Value '{raw}' is not a member of enum {type.Name}: {ex.Message}";
-                    return false;
+                    errors.Add($"Field '{field.Name}' (value '{raw}'): {exception.Message}");
+                    clean = false;
                 }
             }
 
-            result = null;
-            error = $"Type {type.Name} is not a primitive and requires a converter.";
-            return false;
+            return clean;
         }
+
+        private static bool TryConvertCell(
+            FieldInfo field,
+            string raw,
+            object defaults,
+            IReadOnlyList<IConfigValueConverter> converters,
+            out object value,
+            out string error)
+        {
+            Type type = field.FieldType;
+            error = null;
+
+            if (raw.Length == 0)
+            {
+                value = type == typeof(string) ? string.Empty : field.GetValue(defaults);
+                return true;
+            }
+
+            if (PrimitiveParser.IsPrimitive(type))
+                return PrimitiveParser.TryParse(type, raw, out value, out error);
+
+            value = null;
+            IConfigValueConverter converter = PickConverter(converters, type);
+            if (converter == null)
+            {
+                error = $"No converter is registered for type {type.Name}.";
+                return false;
+            }
+
+            try
+            {
+                if (!converter.TryConvert(type, raw, out value, out error))
+                    return false;
+            }
+            catch (Exception exception)
+            {
+                error = $"{converter.GetType().Name} threw: {exception.Message}";
+                return false;
+            }
+
+            if (value != null && !type.IsInstanceOfType(value))
+            {
+                error = $"{converter.GetType().Name} returned {value.GetType().Name}, which does not fit {type.Name}.";
+                return false;
+            }
+
+            return true;
+        }
+
+        private static IConfigValueConverter PickConverter(IReadOnlyList<IConfigValueConverter> converters, Type fieldType)
+        {
+            if (converters == null)
+                return null;
+
+            foreach (IConfigValueConverter candidate in converters)
+                if (candidate != null && candidate.TargetType == fieldType)
+                    return candidate;
+
+            foreach (IConfigValueConverter candidate in converters)
+                if (candidate != null && candidate.TargetType != null && candidate.TargetType.IsAssignableFrom(fieldType))
+                    return candidate;
+
+            return null;
+        }
+
+        private static bool IsSerialized(FieldInfo field) =>
+            !field.IsStatic && !field.IsInitOnly && !field.IsNotSerialized &&
+            (field.IsPublic || field.IsDefined(typeof(SerializeField), true));
     }
 }

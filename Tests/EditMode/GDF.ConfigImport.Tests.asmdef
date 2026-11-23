@@ -6,8 +6,8 @@
         "UnityEditor.TestRunner",
         "GDF.ConfigImport.Editor",
         "GDF.ConfigRepository",
-        "GDF.AddressableAssetLoader",
-        "Unity.Addressables"
+        "Unity.Addressables",
+        "Unity.Addressables.Editor"
     ],
     "includePlatforms": [
         "Editor"

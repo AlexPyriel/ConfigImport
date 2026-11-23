@@ -1,17 +1,19 @@
-using System.Net;
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Data source for Google spreadsheets shared as "Anyone with the link - Viewer". Uses the public
-    /// <c>gviz/csv</c> endpoint to download a single sheet without authentication. Private sheets
-    /// require <see cref="GoogleSheetsOAuthDataSource"/>.
+    /// Data source for Google spreadsheets shared as "Anyone with the link - Viewer", read through the Google Sheets
+    /// API with an API key. A tab is chosen by name; an unknown name is an error. The API key is not stored in the
+    /// asset: set it in the inspector (kept in this machine's EditorPrefs) or in the
+    /// <c>GDF_GOOGLE_SHEETS_API_KEY</c> environment variable. Private sheets require
+    /// <see cref="GoogleSheetsOAuthDataSource"/>.
     /// </summary>
     [CreateAssetMenu(menuName = "GDF/Config Import/Data Source/Google Sheets (public)", fileName = "GoogleSheetsDataSource", order = 1)]
     public sealed class GoogleSheetsDataSource : ScriptableObject, IDataSource
     {
-        private const string DOWNLOAD_URL_FORMAT = "https://docs.google.com/spreadsheets/d/{0}/gviz/tq?tqx=out:csv&sheet={1}";
         private const string OPEN_URL_FORMAT = "https://docs.google.com/spreadsheets/d/{0}";
 
         [SerializeField]
@@ -20,6 +22,10 @@ namespace GDF.ConfigImport
 
         /// <summary>Spreadsheet id configured in the inspector; used by the importer and the Open button.</summary>
         public string SpreadsheetId => _spreadsheetId;
+
+        internal ISheetsHttp Http { get; set; } = new WebRequestSheetsHttp();
+
+        internal Func<string> ApiKeyProvider { get; set; } = () => GoogleCredentials.ApiKey;
 
         /// <inheritdoc />
         public string Describe()
@@ -36,54 +42,31 @@ namespace GDF.ConfigImport
         }
 
         /// <inheritdoc />
-        public string Fetch(string sheetName, out string error)
+        public bool TryFetch(string sheetName, ECellValues values, out List<List<string>> rows, out string error)
         {
+            rows = null;
             if (string.IsNullOrEmpty(_spreadsheetId))
             {
                 error = "GoogleSheetsDataSource has no spreadsheet id assigned.";
-                return null;
+                return false;
             }
 
-            if (string.IsNullOrEmpty(sheetName))
+            if (string.IsNullOrWhiteSpace(sheetName))
             {
                 error = "GoogleSheetsDataSource requires a non-empty sheet name for the entry.";
-                return null;
+                return false;
             }
 
-            string url = string.Format(DOWNLOAD_URL_FORMAT, _spreadsheetId, UnityWebRequestEscape(sheetName));
-
-            using (WebClientWithCookies client = new WebClientWithCookies())
+            string apiKey = ApiKeyProvider();
+            if (string.IsNullOrEmpty(apiKey))
             {
-                try
-                {
-                    string body = client.DownloadString(url);
-                    if (string.IsNullOrEmpty(body))
-                    {
-                        error = $"Empty response from {url}.";
-                        return null;
-                    }
-
-                    if (body.Contains("signin/identifier") || body.Contains("ServiceLogin"))
-                    {
-                        error = $"Google returned a sign-in page for sheet '{sheetName}'. Make sure the spreadsheet is shared as 'Anyone with the link - Viewer', or use GoogleSheetsOAuthDataSource for private sheets.";
-                        return null;
-                    }
-
-                    error = null;
-                    return body;
-                }
-                catch (WebException ex)
-                {
-                    error = $"HTTP error fetching {url}: {ex.Message}";
-                    return null;
-                }
+                error = $"No Google Sheets API key. Enter it on the data source inspector or set {GoogleCredentials.API_KEY_ENVIRONMENT_VARIABLE}.";
+                return false;
             }
-        }
 
-        private static string UnityWebRequestEscape(string value)
-        {
-            // Minimal URL escape sufficient for sheet names (handles spaces and basic punctuation).
-            return UnityEngine.Networking.UnityWebRequest.EscapeURL(value).Replace("+", "%20");
+            string sheet = sheetName.Trim();
+            HttpResponse response = Http.Send(SheetsApi.ValuesUrl(_spreadsheetId, sheet, values, apiKey), null, null);
+            return SheetsApi.TryReadValues(response, sheet, out rows, out error);
         }
     }
 }

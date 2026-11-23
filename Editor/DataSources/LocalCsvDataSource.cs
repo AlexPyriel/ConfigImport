@@ -1,52 +1,61 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Data source backed by a <see cref="TextAsset"/> stored in the project. Useful for CSV files
-    /// baked into the repository, for tests, and as a fallback when a Google Sheet is unavailable.
-    /// A single asset is reused for every sheet entry; the sheet name is informational only.
+    /// Data source backed by CSV <see cref="TextAsset"/>s stored in the project, one file per sheet name. Useful
+    /// for CSV files baked into the repository, for tests, and as a fallback when a Google Sheet is unavailable.
+    /// An unknown sheet name is an error.
     /// </summary>
     [CreateAssetMenu(menuName = "GDF/Config Import/Data Source/Local CSV", fileName = "LocalCsvDataSource", order = 0)]
     public sealed class LocalCsvDataSource : ScriptableObject, IDataSource
     {
         [SerializeField]
-        [Tooltip("TextAsset holding the CSV payload. Imported for every sheet entry of this importer.")]
-        private TextAsset _asset;
+        [Tooltip("CSV file per sheet name. Importer entries refer to these names.")]
+        private List<SheetFile> _sheets = new List<SheetFile>();
 
         /// <inheritdoc />
-        public string Describe()
+        public string Describe() => $"LocalCsvDataSource({name}, {_sheets.Count} sheets)";
+
+        /// <inheritdoc />
+        public string GetBrowseUrl() => null;
+
+        /// <inheritdoc />
+        public bool TryFetch(string sheetName, ECellValues values, out List<List<string>> rows, out string error)
         {
-            if (_asset == null)
+            rows = null;
+            string wanted = sheetName?.Trim() ?? string.Empty;
+            foreach (SheetFile sheet in _sheets)
             {
-                return "LocalCsvDataSource(<unassigned>)";
+                if (!string.Equals(sheet.SheetName?.Trim(), wanted, StringComparison.Ordinal))
+                    continue;
+
+                if (sheet.Csv == null)
+                {
+                    error = $"Sheet '{wanted}' has no CSV file assigned.";
+                    return false;
+                }
+
+                return CsvParser.TryParse(sheet.Csv.text, out rows, out error);
             }
 
-#if UNITY_EDITOR
-            string path = UnityEditor.AssetDatabase.GetAssetPath(_asset);
-            return $"LocalCsvDataSource({path})";
-#else
-            return $"LocalCsvDataSource({_asset.name})";
-#endif
+            error = $"Sheet '{wanted}' is not listed on {name}.";
+            return false;
         }
 
-        /// <inheritdoc />
-        public string GetBrowseUrl()
+        /// <summary>One sheet name and the CSV file that holds it.</summary>
+        [Serializable]
+        public struct SheetFile
         {
-            return null;
-        }
+            /// <summary>Sheet name used by importer entries.</summary>
+            [Tooltip("Sheet name used by importer entries.")]
+            public string SheetName;
 
-        /// <inheritdoc />
-        public string Fetch(string sheetName, out string error)
-        {
-            if (_asset == null)
-            {
-                error = "LocalCsvDataSource has no asset assigned.";
-                return null;
-            }
-
-            error = null;
-            return _asset.text ?? string.Empty;
+            /// <summary>CSV file with the sheet, UTF-8.</summary>
+            [Tooltip("CSV file with the sheet, UTF-8.")]
+            public TextAsset Csv;
         }
     }
 }

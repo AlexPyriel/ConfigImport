@@ -12,6 +12,7 @@ namespace GDF.ConfigImport
     [CustomEditor(typeof(ConfigImporter))]
     public sealed class ConfigImporterEditor : UnityEditor.Editor
     {
+        /// <inheritdoc />
         public override void OnInspectorGUI()
         {
             DrawDefaultInspector();
@@ -24,8 +25,7 @@ namespace GDF.ConfigImport
                 GUI.enabled = importer.DataSource != null;
                 if (GUILayout.Button("Reload", GUILayout.Height(28)))
                 {
-                    ImportResult result = importer.Reload();
-                    LogResult(importer, result);
+                    ConfigImportRunner.Log($"[ConfigImport] '{importer.name}':", importer.Reload());
                 }
 
                 string browseUrl = importer.DataSource?.GetBrowseUrl();
@@ -36,33 +36,6 @@ namespace GDF.ConfigImport
                 }
 
                 GUI.enabled = true;
-            }
-        }
-
-        private static void LogResult(ConfigImporter importer, ImportResult result)
-        {
-            string head = $"[ConfigImport] '{importer.name}' — imported={result.RowsImported}, skipped={result.RowsSkipped}, errors={(result.Errors == null ? 0 : result.Errors.Count)}.";
-            if (result.Success && (result.Errors == null || result.Errors.Count == 0))
-            {
-                Debug.Log(head);
-                return;
-            }
-
-            if (result.Errors != null)
-            {
-                for (int i = 0; i < result.Errors.Count; i++)
-                {
-                    Debug.LogError($"[ConfigImport] {result.Errors[i]}");
-                }
-            }
-
-            if (!result.Success)
-            {
-                Debug.LogError(head);
-            }
-            else
-            {
-                Debug.LogWarning(head);
             }
         }
     }

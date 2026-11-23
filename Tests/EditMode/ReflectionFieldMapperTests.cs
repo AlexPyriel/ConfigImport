@@ -42,23 +42,34 @@ namespace GDF.ConfigImport.Tests
         }
 
         [Test]
-        public void BuildFieldMap_IgnoresKeyColumn_AndMatchesByName()
+        public void BuildFieldMap_IgnoresKeyAndNoteColumns_AndMatchesByName()
         {
-            var header = new List<string> { "Id", "Hp", "Speed", "Name", "IsBoss", "State", "Extra" };
-            var map = ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), header, "Id");
-            Assert.AreEqual(5, map.Count, "Only 5 matching fields (Hp, Speed, Name, IsBoss, State). Id excluded, Extra not on type.");
+            var header = new List<string> { "Id", "Hp", "Speed", "Name", "IsBoss", "State", "#note" };
+            var errors = new List<string>();
+            var map = ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), header, "Id", errors);
+            Assert.IsEmpty(errors);
+            Assert.AreEqual(5, map.Count, "Hp, Speed, Name, IsBoss, State; Id and the note column are excluded.");
+        }
+
+        [Test]
+        public void BuildFieldMap_UnknownColumn_IsAnError()
+        {
+            var errors = new List<string>();
+            ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), new List<string> { "Id", "Extra" }, "Id", errors);
+            Assert.AreEqual(1, errors.Count);
+            StringAssert.Contains("Extra", errors[0]);
         }
 
         [Test]
         public void PopulateFields_SetsPrimitives_AndEnum()
         {
             var header = new List<string> { "Id", "Hp", "Speed", "Name", "IsBoss", "State" };
-            var map = ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), header, "Id");
+            var map = ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), header, "Id", new List<string>());
             var row = new List<string> { "k", "100", "3.5", "pike", "true", "angry" };
             var target = new SampleConfig();
             var errors = new List<string>();
 
-            bool clean = ReflectionFieldMapper.PopulateFields(target, row, map, converters: null, errors: errors);
+            bool clean = ReflectionFieldMapper.PopulateFields(target, new SampleConfig(), row, map, converters: null, errors: errors);
 
             Assert.IsTrue(clean, "No errors expected: " + string.Join(" / ", errors));
             Assert.AreEqual(100, target.Hp);
@@ -72,12 +83,12 @@ namespace GDF.ConfigImport.Tests
         public void PopulateFields_BadNumber_RecordsError()
         {
             var header = new List<string> { "Id", "Hp" };
-            var map = ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), header, "Id");
+            var map = ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), header, "Id", new List<string>());
             var row = new List<string> { "k", "nan-value" };
             var target = new SampleConfig();
             var errors = new List<string>();
 
-            bool clean = ReflectionFieldMapper.PopulateFields(target, row, map, converters: null, errors: errors);
+            bool clean = ReflectionFieldMapper.PopulateFields(target, new SampleConfig(), row, map, converters: null, errors: errors);
 
             Assert.IsFalse(clean);
             Assert.AreEqual(1, errors.Count);
