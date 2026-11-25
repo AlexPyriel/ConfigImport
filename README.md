@@ -26,11 +26,16 @@ Assembly name: `GDF.ConfigImport.Editor`
 
 ## Installation (UPM via Git)
 
-Add this dependency to `Packages/manifest.json`:
+Add the package and its git-hosted dependencies to `Packages/manifest.json`. Package Manager reads only version
+numbers from a package's own `dependencies`, so it cannot fetch git-hosted ones by itself; skip lines the project
+already has:
 
 ```json
-"com.gdf.config-import": "https://github.com/AlexPyriel/ConfigImport.git#v2.0.0"
+"com.gdf.config-import": "https://github.com/AlexPyriel/ConfigImport.git#v2.0.0",
+"com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v1.2.0"
 ```
+
+`AYellowpaper.SerializedCollections` is required as well: see the `com.gdf.config-repository` README.
 
 For development tracking (not recommended for production), use `#main` instead of a tag.
 

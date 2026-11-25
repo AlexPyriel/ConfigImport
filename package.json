@@ -19,7 +19,7 @@
     "editor"
   ],
   "dependencies": {
-    "com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v1.2.0",
+    "com.gdf.config-repository": "1.2.0",
     "com.unity.addressables": "2.8.1",
     "com.unity.nuget.newtonsoft-json": "3.2.1"
   }
