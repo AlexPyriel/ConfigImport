@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.0.0] - 2026-11-23
+## [2.0.0] - 2026-11-29
 
 Breaking release: new data source contract, Google Sheets API instead of the `gviz` endpoint, and strict all-or-nothing
 imports.
