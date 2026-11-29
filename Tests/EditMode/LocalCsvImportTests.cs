@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
-using ConfigRepository;
+using GDF.ConfigRepository;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;

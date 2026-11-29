@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.0] - Unreleased
+
+### Changed (breaking)
+
+- Requires `com.gdf.config-repository` 2.0.0, whose namespace is `GDF.ConfigRepository`. The package's own API does
+  not change.
+
 ## [2.0.0] - 2026-11-29
 
 Breaking release: new data source contract, Google Sheets API instead of the `gviz` endpoint, and strict all-or-nothing

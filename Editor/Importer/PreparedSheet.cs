@@ -1,5 +1,5 @@
 using System.Collections.Generic;
-using ConfigRepository;
+using GDF.ConfigRepository;
 
 namespace GDF.ConfigImport
 {

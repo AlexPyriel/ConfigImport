@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using ConfigRepository;
+using GDF.ConfigRepository;
 using UnityEngine;
 
 namespace GDF.ConfigImport

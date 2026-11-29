@@ -1,4 +1,4 @@
-using ConfigRepository;
+using GDF.ConfigRepository;
 using UnityEngine.AddressableAssets;
 
 namespace GDF.ConfigImport.Tests

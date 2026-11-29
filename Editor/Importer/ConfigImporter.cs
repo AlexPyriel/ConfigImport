@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using ConfigRepository;
+using GDF.ConfigRepository;
 using UnityEditor;
 using UnityEngine;
 
