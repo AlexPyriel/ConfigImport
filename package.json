@@ -1,6 +1,6 @@
 {
   "name": "com.gdf.config-import",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "displayName": "GDF Config Import",
   "description": "Editor-time pipeline that imports Google Sheets or CSV data into com.gdf.config-repository targets. All-or-nothing writes, reflection-based field mapping, SO-based value converters, pluggable data sources (Google Sheets API with an API key or OAuth2 with PKCE, local CSV files).",
   "unity": "6000.0",
