@@ -32,7 +32,7 @@ already has:
 
 ```json
 "com.gdf.config-import": "https://github.com/AlexPyriel/ConfigImport.git#v3.0.1",
-"com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v2.0.1"
+"com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v2.0.2"
 ```
 
 `AYellowpaper.SerializedCollections` is required as well: see the `com.gdf.config-repository` README.
