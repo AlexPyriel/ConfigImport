@@ -9,19 +9,36 @@ Assembly name: `GDF.ConfigImport.Editor`
 
 - `ConfigImporter` ScriptableObject with a pluggable data source and a list of `(sheet name -> target repository)` entries. One asset covers one spreadsheet.
 - All or nothing: every sheet is read and checked first; repositories are written only when the run has no errors. A broken sheet never empties or half-updates a repository, and the asset files stay untouched.
-- The sheet is the source of truth for which rows exist. A field without a column keeps its previous value; an empty cell takes the field's default (its initializer); an empty string cell is an empty string.
-- Strict mapping: a column that matches no serialized field is an error (start a header with `#` for a note column); private `[SerializeField]` fields of base classes are imported; keys and headers are trimmed; duplicate keys, undefined enum values, malformed CSV and two sheets filling one repository are errors.
+- The sheet is the source of truth for which rows exist. A field without a column keeps its previous value; an empty
+  string cell is an empty string; an empty number, bool or enum cell fails the import unless the field has
+  `[OptionalCell]`, so a wiped number never turns into a silent 0. `[ValueRange(min, max)]` rejects numbers outside
+  their range.
+- Headers match fields ignoring case, `_`, `-` and spaces: `sell_price` fills `_sellPrice`. A column or a row that
+  starts with `#` is a note. A column that matches no field, two columns for one field, duplicate keys, undefined enum
+  values, malformed CSV and two sheets filling one repository are errors. Private `[SerializeField]` fields of base
+  classes are imported; keys and headers are trimmed. Every error names its cell: `Items / items!C12`.
+- Typed IDs (`ConfigId<TSelf>` from `com.gdf.config-repository`): keys follow a format (snake_case by default), and
+  every ID field or ID list must point to an existing key of its catalog, in this import or in a repository of the
+  project.
+- Saves stay safe: renamed and removed IDs go to a `_tombstones` tab and are baked into the repository for
+  `Resolve`. A released ID (recorded in the importer's snapshot before a public build) that leaves its sheet without a
+  tombstone fails the import; before a release it is a warning.
+- Game rules: a repository overrides `EditorValidateImport` to check rows against other sheets (any error stops the
+  import) and `EditorApplyImport` to store data of its own after the write.
+- Check without writing, a report of added, changed and removed keys per repository, and no write for a repository
+  that does not change, so a re-import without edits leaves git clean.
 - Writes into any `ConfigRepository<TKey, TConfig>` through the non-generic `IConfigImportTarget` bridge.
 - Data sources: `GoogleSheetsDataSource` (Google Sheets API with an API key, for sheets shared by link), `GoogleSheetsOAuthDataSource` (OAuth 2.0 with PKCE, for private sheets), `LocalCsvDataSource` (one CSV `TextAsset` per sheet name). Tabs are chosen by name; an unknown tab is an error, never another tab.
 - Configs receive raw cell values (`0.5`, not `50%`), so numbers do not depend on how a column is formatted.
 - Secrets stay out of assets: the API key and the OAuth client secret live in this machine's EditorPrefs (entered on the data source inspector) or in environment variables for CI.
 - Converters (`ConfigValueConverter` ScriptableObjects) for non-primitive types: `ColorConverter`, `SpriteConverter` (finds sprites sliced from a texture), `AssetReferenceConverter` (creates the field's own reference type, finds assets inside addressable folders), `ListConverter`.
-- Inspector buttons `Reload` and `Open in browser`; menu `Tools/GDF/Reload All Configs`; a batch-mode CLI that exits with 1 on any error.
+- Inspector buttons `Check`, `Reload`, `Open in browser`, `Snapshot released IDs`; menu `Tools/GDF/Reload All Configs`,
+  `Check All Configs`, `Snapshot Released Config IDs`; batch-mode CLI that exits with 1 on any error.
 
 ## Requirements
 
 - Unity `6000.0+`
-- `com.gdf.config-repository >= 1.2.0`
+- `com.gdf.config-repository >= 3.0.0`
 - `com.unity.addressables` (for `AssetReferenceConverter`) and `com.unity.nuget.newtonsoft-json` (Google Sheets replies), both declared as dependencies
 
 ## Installation (UPM via Git)
@@ -53,7 +70,8 @@ You can also install it from Unity Package Manager:
 - `Sheet Name` — the tab name in the spreadsheet, or the name listed on a `LocalCsvDataSource`.
 - `Target` — any `ConfigRepository<TKey, TConfig>` asset. One repository takes rows from one sheet only.
 - `Key Column Name` — the column that becomes `TKey`. Defaults to `Id`.
-- `Allow Empty` — lets a sheet with only a header clear the repository. Off by default.
+- `Id Pattern` — the format of typed ID keys; snake_case (`^[a-z0-9][a-z0-9_]{0,63}$`) when left as is.
+- `Tombstones Sheet` — the tab with renamed and removed IDs; empty until the spreadsheet has one.
 
 The header row names the fields: a column `Hp` fills the field `Hp`, a column `_displayName` fills a private
 `[SerializeField] string _displayName`. Click `Reload` in the inspector to import; on any error nothing is written
@@ -88,6 +106,54 @@ unity -batchmode -quit -executeMethod GDF.ConfigImport.Editor.Cli.ReloadAll
 
 Every importer in the project runs as one import. The process exits with `0` only when it succeeded; no importers,
 any error, or a repository filled by two sheets exits with `1` and writes nothing.
+
+`GDF.ConfigImport.Editor.Cli.CheckAll` runs every check without writing (for pull requests);
+`GDF.ConfigImport.Editor.Cli.SnapshotReleasedIds` records the released IDs (for a release pipeline).
+
+### 5. Keeping saves safe
+
+1. Key catalogs that saves refer to by typed IDs (`ItemRepository : ConfigRepository<ItemId, ItemConfig>`); fields of
+   type `ItemId` or `List<ItemId>` are checked against the catalog.
+2. Before every public build, press `Snapshot released IDs` (or run the CLI): it adds the current IDs to
+   `<Importer>.released-ids.txt` next to the importer. Commit the file.
+3. To rename or remove a released ID, add a row to the tombstones tab:
+
+   | old_id | catalog | kind | target |
+   |---|---|---|---|
+   | sword | ItemId | alias | iron_sword |
+   | lamp | ItemId | removed | |
+
+   Chains (`a → b → c`) collapse to the final ID. Extra columns, such as what a player gets for a removed item, are
+   read by the repository's own check.
+4. On load, the game resolves saved IDs with `ItemRepository.Resolve`.
+
+```csharp
+public sealed class ItemRepository : ConfigRepository<ItemId, ItemConfig>
+{
+#if UNITY_EDITOR
+    protected override void EditorValidateImport(IConfigImportBatch batch, IConfigImportIssues issues)
+    {
+        foreach (IConfigImportTombstone tombstone in batch.Tombstones)
+        {
+            if (tombstone.Catalog != nameof(ItemId) || !tombstone.IsRemoved)
+                continue;
+
+            if (!batch.Contains(new ItemId(tombstone.Cell("replace_with"))))
+                issues.AddError(tombstone.AddressOf("replace_with"), "a removed item needs an existing replacement");
+        }
+    }
+#endif
+}
+```
+
+## Upgrading from 3.x
+
+- Requires `com.gdf.config-repository` 3.0.0.
+- Headers are compared without case, `_` and `-`: two headers that now name one field are an error.
+- An empty number, bool or enum cell fails: fill it, or mark the field `[OptionalCell]`.
+- `Allow Empty` is gone: a header-only sheet removes the rows, under the removal rules (a warning for string, number
+  and enum keys; tombstones and the snapshot for typed IDs).
+- `ReflectionFieldMapper.PopulateFields` and `BuildFieldMap` take an optional address source; errors name cells.
 
 ## Upgrading from 1.x
 

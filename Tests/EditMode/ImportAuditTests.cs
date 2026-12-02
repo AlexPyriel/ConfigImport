@@ -29,9 +29,9 @@ namespace GDF.ConfigImport.Tests
                 AssetDatabase.DeleteAsset(TEMP_FOLDER);
         }
 
-        // CI-01
+        // CI-01: a header-only sheet removes every row; with string keys that is a warning, not an error.
         [Test]
-        public void HeaderOnlySheet_FailsAndKeepsRepository()
+        public void HeaderOnlySheet_ClearsRepository_WithWarning()
         {
             ItemsRepository repository = Seeded();
             _fixture.Source.Set("items", "Id,Hp");
@@ -39,22 +39,9 @@ namespace GDF.ConfigImport.Tests
 
             ImportResult result = _fixture.Importer.Reload();
 
-            Assert.That(result.Success, Is.False);
-            Assert.That(repository.TryGet("old", out _), Is.True);
-        }
-
-        // CI-01
-        [Test]
-        public void HeaderOnlySheet_AllowedEmpty_ClearsRepository()
-        {
-            ItemsRepository repository = Seeded();
-            _fixture.Source.Set("items", "Id,Hp");
-            _fixture.AddSheet("items", repository, allowEmpty: true);
-
-            ImportResult result = _fixture.Importer.Reload();
-
             Assert.That(result.Success, Is.True, ImporterFixture.Describe(result));
             Assert.That(repository.Count, Is.EqualTo(0));
+            Assert.That(string.Join(" / ", result.Warnings), Does.Contain("old"));
         }
 
         // CI-01

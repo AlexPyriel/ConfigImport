@@ -7,8 +7,8 @@ namespace GDF.ConfigImport.Tests
     [System.Serializable]
     internal sealed class DefaultsConfig : Config<string>
     {
-        public int Hp = 100;
-        public float Speed = 2.5f;
+        [OptionalCell] public int Hp = 100;
+        [OptionalCell] public float Speed = 2.5f;
         public string Title = "untitled";
         public EElement Element = EElement.Fire;
         public EElementFlags Resist;

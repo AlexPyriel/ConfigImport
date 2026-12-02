@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Reflection;
 using GDF.ConfigRepository;
 using UnityEngine;
@@ -9,18 +11,24 @@ namespace GDF.ConfigImport
     /// <summary>
     /// Matches sheet columns onto the fields Unity serializes on a config type (public fields and
     /// <see cref="SerializeField"/> fields, including private fields of base classes) and writes parsed cells into
-    /// them. Primitive and enum fields are converted inline; anything else goes through an
-    /// <see cref="IConfigValueConverter"/>. Every problem is reported as an error, never as a silently skipped value.
+    /// them. Headers match field names the way <see cref="HeaderName"/> compares them. Primitive, enum and typed ID
+    /// fields (<see cref="IConfigId"/>, also in lists) are converted inline; anything else goes through an
+    /// <see cref="IConfigValueConverter"/>. Every problem is reported as an error, never as a silently skipped value:
+    /// an empty number, bool or enum cell is an error unless the field has <see cref="OptionalCellAttribute"/>, and a
+    /// number outside <see cref="ValueRangeAttribute"/> is an error.
     /// </summary>
     public static class ReflectionFieldMapper
     {
         /// <summary>Columns whose header starts with this prefix are notes for people and are not imported.</summary>
-        public const string NOTE_COLUMN_PREFIX = "#";
+        public const string NOTE_COLUMN_PREFIX = HeaderName.NOTE_PREFIX;
+
+        /// <summary>Separator of the elements of a typed ID list in one cell.</summary>
+        public const char ID_LIST_SEPARATOR = ';';
 
         private const BindingFlags DECLARED_INSTANCE = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 
         /// <summary>Parses the key cell, trimmed, into the repository key type.</summary>
-        /// <param name="keyType">Type of the repository key.</param>
+        /// <param name="keyType">Type of the repository key: string, number, enum or a typed ID.</param>
         /// <param name="rawKey">Raw cell holding the key.</param>
         /// <param name="result">Boxed parsed key on success.</param>
         /// <param name="error">Human-readable error on failure.</param>
@@ -41,68 +49,74 @@ namespace GDF.ConfigImport
                 return false;
             }
 
+            if (ConfigIdFactory.IsIdType(keyType))
+            {
+                bool created = ConfigIdFactory.TryCreate(keyType, key, out IConfigId id, out error);
+                result = id;
+                return created;
+            }
+
             if (!PrimitiveParser.IsPrimitive(keyType))
             {
-                error = $"Key type {keyType.Name} is not supported; use a string, number or enum key.";
+                error = $"Key type {keyType.Name} is not supported; use a string, number, enum or typed ID key.";
                 return false;
             }
 
             return PrimitiveParser.TryParse(keyType, key, out result, out error);
         }
 
-        /// <summary>Finds the serialized field named like a column, searching the config type and its base classes.</summary>
+        /// <summary>Finds the serialized field a header names, searching the config type and its base classes.</summary>
         /// <param name="configType">Config wrapper type.</param>
-        /// <param name="name">Column name, already trimmed.</param>
-        /// <returns>The field, or <see langword="null"/> when the type has no serialized field with that name.</returns>
+        /// <param name="name">Header text.</param>
+        /// <returns>The field, or <see langword="null"/> when no serialized field matches the header.</returns>
         public static FieldInfo FindField(Type configType, string name)
         {
-            for (Type type = configType; type != null && type != typeof(object); type = type.BaseType)
-            {
-                if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Config<>))
-                    break;
-
-                foreach (FieldInfo field in type.GetFields(DECLARED_INSTANCE))
-                {
-                    if (field.Name == name && IsSerialized(field))
-                        return field;
-                }
-            }
-
-            return null;
+            CollectFields(configType, null).TryGetValue(HeaderName.Normalize(name), out FieldInfo field);
+            return field;
         }
 
         /// <summary>
         /// Maps every header column except the key column and note columns onto a field. A column that matches no
-        /// field, or a repeated column, is an error.
+        /// field, two columns that match one field, and two fields that one header would match are errors.
         /// </summary>
         /// <param name="configType">Config wrapper type.</param>
         /// <param name="header">Header row.</param>
         /// <param name="keyColumnName">Key column, excluded from the map.</param>
         /// <param name="errors">Receives one message per bad column.</param>
+        /// <param name="label">Importer and tab used for cell addresses; without it messages carry no address.</param>
         /// <returns>Pairs of column index and field.</returns>
-        public static List<(int ColumnIndex, FieldInfo Field)> BuildFieldMap(Type configType, IReadOnlyList<string> header, string keyColumnName, List<string> errors)
+        public static List<(int ColumnIndex, FieldInfo Field)> BuildFieldMap(
+            Type configType,
+            IReadOnlyList<string> header,
+            string keyColumnName,
+            List<string> errors,
+            string label = null)
         {
             List<(int, FieldInfo)> map = new List<(int, FieldInfo)>();
-            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+            Dictionary<string, FieldInfo> fields = CollectFields(configType, errors);
+            Dictionary<string, int> seen = new Dictionary<string, int>(StringComparer.Ordinal);
+            string key = HeaderName.Normalize(keyColumnName);
             for (int column = 0; column < header.Count; column++)
             {
                 string name = (header[column] ?? string.Empty).Trim();
-                if (name.Length == 0 || name.StartsWith(NOTE_COLUMN_PREFIX, StringComparison.Ordinal))
+                if (name.Length == 0 || HeaderName.IsNote(name))
                     continue;
 
-                if (!seen.Add(name))
+                string at = label == null ? string.Empty : CellAddress.Of(label, column, 0) + ": ";
+                string normalized = HeaderName.Normalize(name);
+                if (seen.TryGetValue(normalized, out int first))
                 {
-                    errors.Add($"Column '{name}' appears twice.");
+                    errors.Add($"{at}Column '{name}' repeats column '{(header[first] ?? string.Empty).Trim()}'.");
                     continue;
                 }
 
-                if (name == keyColumnName)
+                seen[normalized] = column;
+                if (normalized == key)
                     continue;
 
-                FieldInfo field = FindField(configType, name);
-                if (field == null)
+                if (!fields.TryGetValue(normalized, out FieldInfo field))
                 {
-                    errors.Add($"Column '{name}' matches no serialized field of {configType.Name}. Rename it, or start the header with '{NOTE_COLUMN_PREFIX}' for a note column.");
+                    errors.Add($"{at}Column '{name}' matches no serialized field of {configType.Name}. Rename it, or start the header with '{NOTE_COLUMN_PREFIX}' for a note column.");
                     continue;
                 }
 
@@ -113,9 +127,10 @@ namespace GDF.ConfigImport
         }
 
         /// <summary>
-        /// Writes one row into <paramref name="target"/>. An empty cell takes the value of the same field on
-        /// <paramref name="defaults"/> (a fresh instance, so field initializers apply); an empty string cell is an
-        /// empty string. Fields without a column are not touched.
+        /// Writes one row into <paramref name="target"/>. An empty string cell is an empty string, an empty typed ID
+        /// cell is an empty ID, an empty number, bool or enum cell takes the value of the same field on
+        /// <paramref name="defaults"/> only when the field has <see cref="OptionalCellAttribute"/>. Fields without a
+        /// column are not touched.
         /// </summary>
         /// <param name="target">Config instance being populated.</param>
         /// <param name="defaults">Fresh instance of the config type supplying the default values.</param>
@@ -123,6 +138,7 @@ namespace GDF.ConfigImport
         /// <param name="fieldMap">Column/field pairs from <see cref="BuildFieldMap"/>.</param>
         /// <param name="converters">Available value converters; may be <see langword="null"/>.</param>
         /// <param name="errors">Receives one message per bad cell.</param>
+        /// <param name="addressOf">Returns the address of a cell of this row by column index; without it messages carry no address.</param>
         /// <returns><see langword="true"/> when every cell was written.</returns>
         public static bool PopulateFields(
             object target,
@@ -130,15 +146,31 @@ namespace GDF.ConfigImport
             IReadOnlyList<string> row,
             List<(int ColumnIndex, FieldInfo Field)> fieldMap,
             IReadOnlyList<IConfigValueConverter> converters,
-            List<string> errors)
+            List<string> errors,
+            Func<int, string> addressOf = null)
+        {
+            return PopulateFields(target, defaults, row, fieldMap, converters, errors, addressOf, null);
+        }
+
+        internal static bool PopulateFields(
+            object target,
+            object defaults,
+            IReadOnlyList<string> row,
+            List<(int ColumnIndex, FieldInfo Field)> fieldMap,
+            IReadOnlyList<IConfigValueConverter> converters,
+            List<string> errors,
+            Func<int, string> addressOf,
+            List<ConfigIdCell> idCells)
         {
             bool clean = true;
             foreach ((int column, FieldInfo field) in fieldMap)
             {
                 string raw = column < row.Count ? row[column] ?? string.Empty : string.Empty;
-                if (!TryConvertCell(field, raw, defaults, converters, out object value, out string error))
+                string at = addressOf == null ? string.Empty : addressOf(column) + ": ";
+                if (!TryConvertCell(field, raw, defaults, converters, out object value, out string error) ||
+                    !TryCheckRange(field, raw, value, out error))
                 {
-                    errors.Add($"Field '{field.Name}' (value '{raw}'): {error}");
+                    errors.Add($"{at}Field '{field.Name}' (value '{raw}'): {error}");
                     clean = false;
                     continue;
                 }
@@ -149,9 +181,13 @@ namespace GDF.ConfigImport
                 }
                 catch (Exception exception)
                 {
-                    errors.Add($"Field '{field.Name}' (value '{raw}'): {exception.Message}");
+                    errors.Add($"{at}Field '{field.Name}' (value '{raw}'): {exception.Message}");
                     clean = false;
+                    continue;
                 }
+
+                if (idCells != null)
+                    CollectIds(field.FieldType, value, addressOf == null ? string.Empty : addressOf(column), idCells);
             }
 
             return clean;
@@ -167,10 +203,33 @@ namespace GDF.ConfigImport
         {
             Type type = field.FieldType;
             error = null;
-
-            if (raw.Length == 0)
+            Type idElement = IdListElement(type);
+            if (ConfigIdFactory.IsIdType(type))
             {
-                value = type == typeof(string) ? string.Empty : field.GetValue(defaults);
+                bool created = ConfigIdFactory.TryCreate(type, raw, out IConfigId id, out error);
+                value = id;
+                return created;
+            }
+
+            if (idElement != null)
+                return TryParseIdList(type, idElement, raw, out value, out error);
+
+            if (raw.Trim().Length == 0)
+            {
+                if (type == typeof(string))
+                {
+                    value = string.Empty;
+                    return true;
+                }
+
+                if (PrimitiveParser.IsPrimitive(type) && !field.IsDefined(typeof(OptionalCellAttribute), true))
+                {
+                    value = null;
+                    error = $"The cell is empty; a {type.Name} needs a value. Mark the field [OptionalCell] if an empty cell means its default.";
+                    return false;
+                }
+
+                value = field.GetValue(defaults);
                 return true;
             }
 
@@ -203,6 +262,128 @@ namespace GDF.ConfigImport
             }
 
             return true;
+        }
+
+        private static bool TryParseIdList(Type listType, Type idType, string raw, out object value, out string error)
+        {
+            error = null;
+            IList list = (IList)Activator.CreateInstance(listType);
+            value = list;
+            if (raw.Trim().Length == 0)
+                return true;
+
+            string[] parts = raw.Split(ID_LIST_SEPARATOR);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string token = parts[i].Trim();
+                if (token.Length == 0)
+                {
+                    error = $"Element {i} is empty; remove the extra '{ID_LIST_SEPARATOR}'.";
+                    return false;
+                }
+
+                if (!ConfigIdFactory.TryCreate(idType, token, out IConfigId id, out error))
+                    return false;
+
+                list.Add(id);
+            }
+
+            return true;
+        }
+
+        private static bool TryCheckRange(FieldInfo field, string raw, object value, out string error)
+        {
+            error = null;
+            ValueRangeAttribute range = field.GetCustomAttribute<ValueRangeAttribute>(true);
+            if (range == null || raw.Trim().Length == 0)
+                return true;
+
+            if (value is IList list)
+            {
+                foreach (object element in list)
+                {
+                    if (!IsInRange(element, range, out error))
+                        return false;
+                }
+
+                return true;
+            }
+
+            return IsInRange(value, range, out error);
+        }
+
+        private static bool IsInRange(object value, ValueRangeAttribute range, out string error)
+        {
+            error = null;
+            if (value is not (int or long or float or double))
+            {
+                error = $"[ValueRange] needs a number field, not {value?.GetType().Name ?? "null"}.";
+                return false;
+            }
+
+            double number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+            if (number >= range.Min && number <= range.Max)
+                return true;
+
+            error = $"{number.ToString(CultureInfo.InvariantCulture)} is outside the allowed range {range.Min.ToString(CultureInfo.InvariantCulture)}…{range.Max.ToString(CultureInfo.InvariantCulture)}.";
+            return false;
+        }
+
+        private static void CollectIds(Type fieldType, object value, string address, List<ConfigIdCell> idCells)
+        {
+            if (value is IConfigId id)
+            {
+                if (!id.IsEmpty)
+                    idCells.Add(new ConfigIdCell(fieldType, id, address));
+
+                return;
+            }
+
+            Type element = IdListElement(fieldType);
+            if (element == null || value is not IList list)
+                return;
+
+            foreach (object item in list)
+            {
+                if (item is IConfigId listed && !listed.IsEmpty)
+                    idCells.Add(new ConfigIdCell(element, listed, address));
+            }
+        }
+
+        private static Type IdListElement(Type type)
+        {
+            if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(List<>))
+                return null;
+
+            Type element = type.GetGenericArguments()[0];
+            return ConfigIdFactory.IsIdType(element) ? element : null;
+        }
+
+        private static Dictionary<string, FieldInfo> CollectFields(Type configType, List<string> errors)
+        {
+            Dictionary<string, FieldInfo> fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+            for (Type type = configType; type != null && type != typeof(object); type = type.BaseType)
+            {
+                if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Config<>))
+                    break;
+
+                foreach (FieldInfo field in type.GetFields(DECLARED_INSTANCE))
+                {
+                    if (!IsSerialized(field))
+                        continue;
+
+                    string normalized = HeaderName.Normalize(field.Name);
+                    if (fields.TryGetValue(normalized, out FieldInfo other))
+                    {
+                        errors?.Add($"Fields '{other.Name}' and '{field.Name}' of {configType.Name} match the same header; rename one of them.");
+                        continue;
+                    }
+
+                    fields[normalized] = field;
+                }
+            }
+
+            return fields;
         }
 
         private static IConfigValueConverter PickConverter(IReadOnlyList<IConfigValueConverter> converters, Type fieldType)

@@ -31,8 +31,8 @@ namespace GDF.ConfigImport.Tests
 
         internal T Repository<T>() where T : ScriptableObject => Track(ScriptableObject.CreateInstance<T>());
 
-        /// <summary>Adds a sheet entry; <paramref name="allowEmpty"/> is set only when the importer has that option.</summary>
-        internal void AddSheet(string sheetName, Object target, string keyColumn = "Id", bool allowEmpty = false)
+        /// <summary>Adds a sheet entry.</summary>
+        internal void AddSheet(string sheetName, Object target, string keyColumn = "Id")
         {
             SerializedObject so = new(Importer);
             SerializedProperty sheets = so.FindProperty("_sheets");
@@ -41,9 +41,6 @@ namespace GDF.ConfigImport.Tests
             entry.FindPropertyRelative("SheetName").stringValue = sheetName;
             entry.FindPropertyRelative("Target").objectReferenceValue = target;
             entry.FindPropertyRelative("KeyColumnName").stringValue = keyColumn;
-            SerializedProperty allow = entry.FindPropertyRelative("AllowEmpty");
-            if (allow != null)
-                allow.boolValue = allowEmpty;
             so.ApplyModifiedPropertiesWithoutUndo();
         }
 

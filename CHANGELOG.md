@@ -1,5 +1,38 @@
 # Changelog
 
+## [4.0.0] - Unreleased
+
+Breaking release: typed ID catalogs with reference checks, tombstones and released IDs that keep saves safe, game
+checks before the write, a check that writes nothing, and cell addresses in every error.
+
+### Added
+
+- Typed ID keys, fields and lists (`ConfigId<TSelf>`): key format (`Id Pattern`), references checked against every
+  repository of the ID type in the run or the project.
+- `Tombstones Sheet`: renamed and removed IDs, with chains collapsed, baked into the repositories for `Resolve`;
+  extra columns reach repository checks.
+- Released IDs snapshot (`<Importer>.released-ids.txt`, `SnapshotReleasedIds`): a released ID that leaves its sheet
+  without a tombstone fails the import; earlier it is a warning.
+- Repository checks: `EditorValidateImport` before the write, `EditorApplyImport` after it.
+- `CheckAll` / `ConfigImporter.Check`: every check and the change report, nothing written. `ImportResult` gains
+  `DryRun`, `Warnings` and `Changes` (`RepositoryChanges` per repository).
+- `[ValueRange]` and `[OptionalCell]` support; `#` note rows; inspector buttons, menu items and CLI methods for check
+  and snapshot.
+
+### Changed (breaking)
+
+- Requires `com.gdf.config-repository` 3.0.0.
+- Headers match fields ignoring case, `_`, `-` and spaces; two headers for one field are an error.
+- An empty number, bool or enum cell is an error unless the field has `[OptionalCell]`.
+- Errors name their cell (`Items / items!C12`); `ReflectionFieldMapper.BuildFieldMap` and `PopulateFields` take an
+  optional label or address source.
+- A repository the run does not change is not written; rows that leave a sheet with string, number or enum keys are
+  reported as warnings.
+
+### Removed
+
+- `SheetEntry.AllowEmpty`: a header-only sheet goes through the removal rules.
+
 ## [3.0.1] - 2026-11-30
 
 Patch release: the 3.0.0 changelog section opens with its summary. No code changes.

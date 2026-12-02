@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using GDF.ConfigRepository;
 using UnityEditor;
 using UnityEngine;
@@ -23,6 +24,9 @@ namespace GDF.ConfigImport
     {
         private const string DEFAULT_KEY_COLUMN = "Id";
 
+        /// <summary>Default format of typed ID keys: lower-case letters, digits and '_', 1–64 characters, not starting with '_'.</summary>
+        public const string DEFAULT_ID_PATTERN = "^[a-z0-9][a-z0-9_]{0,63}$";
+
         [SerializeReference]
         [Tooltip("Pluggable data source (Google Sheets, local CSV files, …). Assign a ScriptableObject implementing IDataSource.")]
         private ScriptableObject _dataSourceAsset;
@@ -36,6 +40,14 @@ namespace GDF.ConfigImport
                  "The importer picks the first converter whose TargetType matches a field.")]
         private List<ConfigValueConverter> _converters = new List<ConfigValueConverter>();
 
+        [SerializeField]
+        [Tooltip("Regular expression every typed ID key must match. Defaults to snake_case: lower-case letters, digits and '_', 1–64 characters.")]
+        private string _idPattern = DEFAULT_ID_PATTERN;
+
+        [SerializeField]
+        [Tooltip("Tab with the renamed and removed typed IDs: old_id | catalog | kind | target (alias or removed). Empty when the spreadsheet has none yet.")]
+        private string _tombstonesSheet = string.Empty;
+
         /// <summary>Data source cast to the interface; <see langword="null"/> when unassigned or of a wrong type.</summary>
         public IDataSource DataSource => _dataSourceAsset as IDataSource;
 
@@ -45,6 +57,12 @@ namespace GDF.ConfigImport
         /// <summary>Converters configured in the inspector.</summary>
         public IReadOnlyList<ConfigValueConverter> Converters => _converters;
 
+        /// <summary>Format every typed ID key must match; <see cref="DEFAULT_ID_PATTERN"/> when left empty.</summary>
+        public string IdPattern => string.IsNullOrWhiteSpace(_idPattern) ? DEFAULT_ID_PATTERN : _idPattern;
+
+        /// <summary>Name of the tombstones tab; empty when the importer has none.</summary>
+        public string TombstonesSheet => (_tombstonesSheet ?? string.Empty).Trim();
+
         /// <summary>
         /// Reads every sheet of this importer and, when nothing failed, replaces the content of the target
         /// repositories and saves them.
@@ -53,6 +71,20 @@ namespace GDF.ConfigImport
         public ImportResult Reload()
         {
             return ConfigImportRunner.ReloadAll(new[] { this });
+        }
+
+        /// <summary>Runs every check of this importer and reports the changes, writing nothing.</summary>
+        /// <returns>The outcome; nothing is ever written.</returns>
+        public ImportResult Check()
+        {
+            return ConfigImportRunner.CheckAll(new[] { this });
+        }
+
+        /// <summary>Records the typed IDs now in this importer's repositories as released.</summary>
+        /// <returns>The outcome; it fails when the importer is not saved as an asset.</returns>
+        public ImportResult SnapshotReleasedIds()
+        {
+            return ConfigImportRunner.SnapshotReleasedIds(new[] { this });
         }
 
         /// <summary>Reads and converts every sheet without writing anything.</summary>
@@ -69,6 +101,17 @@ namespace GDF.ConfigImport
             if (_sheets.Count == 0)
             {
                 errors.Add($"ConfigImporter '{name}' has no sheets.");
+                return prepared;
+            }
+
+            Regex idFormat;
+            try
+            {
+                idFormat = new Regex(IdPattern, RegexOptions.CultureInvariant);
+            }
+            catch (ArgumentException exception)
+            {
+                errors.Add($"ConfigImporter '{name}': the ID pattern '{IdPattern}' is not a valid regular expression ({exception.Message}).");
                 return prepared;
             }
 
@@ -94,9 +137,11 @@ namespace GDF.ConfigImport
                     continue;
                 }
 
-                List<KeyValuePair<object, object>> entries = BuildEntries(label, entry, target, rows, converters, errors, ref blankRows);
+                Dictionary<object, int> keyRows = new Dictionary<object, int>();
+                List<ConfigIdCell> idCells = new List<ConfigIdCell>();
+                List<KeyValuePair<object, object>> entries = BuildEntries(label, entry, target, rows, converters, idFormat, keyRows, idCells, errors, ref blankRows);
                 if (entries != null)
-                    prepared.Add(new PreparedSheet(entry.Target, target, entries));
+                    prepared.Add(new PreparedSheet(this, label, entry.Target, target, rows, entries, keyRows, idCells));
             }
 
             return prepared;
@@ -108,6 +153,9 @@ namespace GDF.ConfigImport
             IConfigImportTarget target,
             List<List<string>> rows,
             List<IConfigValueConverter> converters,
+            Regex idFormat,
+            Dictionary<object, int> keyRows,
+            List<ConfigIdCell> idCells,
             List<string> errors,
             ref int blankRows)
         {
@@ -120,7 +168,8 @@ namespace GDF.ConfigImport
             int errorsBefore = errors.Count;
             List<string> header = rows[0];
             string keyColumn = string.IsNullOrWhiteSpace(entry.KeyColumnName) ? DEFAULT_KEY_COLUMN : entry.KeyColumnName.Trim();
-            int keyIndex = header.FindIndex(cell => (cell ?? string.Empty).Trim() == keyColumn);
+            string keyName = HeaderName.Normalize(keyColumn);
+            int keyIndex = header.FindIndex(cell => !HeaderName.IsNote(cell) && HeaderName.Normalize(cell) == keyName);
             if (keyIndex < 0)
             {
                 errors.Add($"{label}: the key column '{keyColumn}' is missing. Headers: {string.Join(", ", header)}.");
@@ -129,59 +178,78 @@ namespace GDF.ConfigImport
 
             Type configType = target.ConfigType;
             List<string> columnErrors = new List<string>();
-            List<(int ColumnIndex, FieldInfo Field)> fieldMap = ReflectionFieldMapper.BuildFieldMap(configType, header, keyColumn, columnErrors);
-            foreach (string error in columnErrors)
-                errors.Add($"{label}: {error}");
+            List<(int ColumnIndex, FieldInfo Field)> fieldMap = ReflectionFieldMapper.BuildFieldMap(configType, header, keyColumn, columnErrors, label);
+            errors.AddRange(columnErrors);
 
             if (columnErrors.Count > 0)
                 return null;
 
             List<KeyValuePair<object, object>> entries = new List<KeyValuePair<object, object>>();
-            Dictionary<object, int> keyRows = new Dictionary<object, int>();
             for (int r = 1; r < rows.Count; r++)
             {
                 List<string> row = rows[r];
-                int sheetRow = r + 1;
-                if (row.TrueForAll(string.IsNullOrWhiteSpace))
+                if (row.TrueForAll(string.IsNullOrWhiteSpace) || (row.Count > 0 && HeaderName.IsNote(row[0])))
                 {
                     blankRows++;
                     continue;
                 }
 
+                int rowIndex = r;
+                string keyAddress = CellAddress.Of(label, keyIndex, rowIndex);
                 string rawKey = keyIndex < row.Count ? row[keyIndex] : string.Empty;
                 if (!ReflectionFieldMapper.TryParseKey(target.KeyType, rawKey, out object key, out string keyError))
                 {
-                    errors.Add($"{label} row {sheetRow}: {keyError}");
+                    errors.Add($"{keyAddress}: {keyError}");
+                    continue;
+                }
+
+                if (key is IConfigId id && !idFormat.IsMatch(id.Value))
+                {
+                    errors.Add($"{keyAddress}: '{id.Value}' is not a valid ID (format {idFormat}).");
                     continue;
                 }
 
                 if (keyRows.TryGetValue(key, out int firstRow))
                 {
-                    errors.Add($"{label} row {sheetRow}: key '{key}' already appears on row {firstRow}.");
+                    errors.Add($"{keyAddress}: key '{key}' already appears at {CellAddress.Of(label, keyIndex, firstRow)}.");
                     continue;
                 }
 
-                keyRows[key] = sheetRow;
+                keyRows[key] = rowIndex;
                 object defaults = Activator.CreateInstance(configType);
                 object config = Activator.CreateInstance(configType);
                 if (target.TryGet(key, out object previous) && previous != null)
                     EditorJsonUtility.FromJsonOverwrite(EditorJsonUtility.ToJson(previous), config);
 
                 List<string> rowErrors = new List<string>();
-                ReflectionFieldMapper.PopulateFields(config, defaults, row, fieldMap, converters, rowErrors);
-                foreach (string error in rowErrors)
-                    errors.Add($"{label} row {sheetRow}: {error}");
+                ReflectionFieldMapper.PopulateFields(config, defaults, row, fieldMap, converters, rowErrors, column => CellAddress.Of(label, column, rowIndex), idCells);
+                errors.AddRange(rowErrors);
 
                 entries.Add(new KeyValuePair<object, object>(key, config));
             }
 
-            if (entries.Count == 0 && errors.Count == errorsBefore && !entry.AllowEmpty)
+            return errors.Count == errorsBefore ? entries : null;
+        }
+
+        /// <summary>Reads the tombstones tab, when the importer has one.</summary>
+        internal bool TryFetchTombstones(List<string> errors, out string label, out List<List<string>> rows)
+        {
+            label = $"{name} / {TombstonesSheet}";
+            rows = null;
+            if (TombstonesSheet.Length == 0)
+                return false;
+
+            IDataSource source = DataSource;
+            if (source == null)
+                return false;
+
+            if (!source.TryFetch(TombstonesSheet, ECellValues.Raw, out rows, out string error))
             {
-                errors.Add($"{label}: the sheet has no rows. Tick Allow Empty on the entry to clear the repository on purpose.");
-                return null;
+                errors.Add($"{label}: {error}");
+                return false;
             }
 
-            return errors.Count == errorsBefore ? entries : null;
+            return true;
         }
 
         private List<IConfigValueConverter> BuildConverterList()
@@ -211,10 +279,6 @@ namespace GDF.ConfigImport
             /// <summary>Column that supplies the repository key; <c>Id</c> when empty.</summary>
             [Tooltip("Column that supplies the repository key (TKey). Defaults to 'Id' when left empty.")]
             public string KeyColumnName;
-
-            /// <summary>Whether a sheet with a header and no rows may empty the repository.</summary>
-            [Tooltip("Allow a sheet with only a header to clear the repository. Off by default, so an accidentally emptied tab fails instead.")]
-            public bool AllowEmpty;
         }
     }
 }
