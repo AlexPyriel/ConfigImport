@@ -48,8 +48,8 @@ numbers from a package's own `dependencies`, so it cannot fetch git-hosted ones 
 already has:
 
 ```json
-"com.gdf.config-import": "https://github.com/AlexPyriel/ConfigImport.git#v3.0.1",
-"com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v2.0.2"
+"com.gdf.config-import": "https://github.com/AlexPyriel/ConfigImport.git#v4.0.0",
+"com.gdf.config-repository": "https://github.com/AlexPyriel/ConfigRepository.git#v3.0.0"
 ```
 
 `AYellowpaper.SerializedCollections` is required as well: see the `com.gdf.config-repository` README.
@@ -59,7 +59,7 @@ For development tracking (not recommended for production), use `#main` instead o
 You can also install it from Unity Package Manager:
 
 - `Window -> Package Manager -> + -> Add package from git URL...`
-- `https://github.com/AlexPyriel/ConfigImport.git#v3.0.1`
+- `https://github.com/AlexPyriel/ConfigImport.git#v4.0.0`
 
 ## Usage
 

@@ -1,6 +1,6 @@
 {
   "name": "com.gdf.config-import",
-  "version": "3.0.1",
+  "version": "4.0.0",
   "displayName": "GDF Config Import",
   "description": "Editor-time pipeline that imports Google Sheets or CSV data into com.gdf.config-repository targets. All-or-nothing writes, reflection-based field mapping, SO-based value converters, pluggable data sources (Google Sheets API with an API key or OAuth2 with PKCE, local CSV files).",
   "unity": "6000.0",
@@ -19,7 +19,7 @@
     "editor"
   ],
   "dependencies": {
-    "com.gdf.config-repository": "2.0.0",
+    "com.gdf.config-repository": "3.0.0",
     "com.unity.addressables": "2.8.1",
     "com.unity.nuget.newtonsoft-json": "3.2.1"
   }

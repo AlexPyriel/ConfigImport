@@ -1,6 +1,6 @@
 # Changelog
 
-## [4.0.0] - Unreleased
+## [4.0.0] - 2026-12-02
 
 Breaking release: typed ID catalogs with reference checks, tombstones and released IDs that keep saves safe, game
 checks before the write, a check that writes nothing, and cell addresses in every error.
