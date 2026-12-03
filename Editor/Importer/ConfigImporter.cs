@@ -15,9 +15,11 @@ namespace GDF.ConfigImport
     /// non-primitive field types.
     /// </summary>
     /// <remarks>
-    /// Every sheet is read and converted first; the repositories are written only when nothing failed, so a broken
-    /// sheet never leaves a half-updated or emptied repository. The sheet is the source of truth for which rows
-    /// exist; a field without a column keeps its previous value, and an empty cell takes the field's default.
+    /// Every sheet is read and converted first; the assets are written only when nothing failed, so a broken sheet
+    /// never leaves a half-updated or emptied asset. The sheet is the source of truth for which rows exist and for
+    /// every field except the <see cref="ManualFieldAttribute"/> ones, which keep the value set in the inspector.
+    /// A target is a <c>ConfigRepository</c> (rows by key), a <c>ConfigTable</c> (rows in sheet order) or a
+    /// <c>ConfigSettings</c> (exactly one row).
     /// </remarks>
     [CreateAssetMenu(menuName = "GDF/Config Importer", fileName = "ConfigImporter", order = 0)]
     public sealed class ConfigImporter : ScriptableObject
@@ -32,11 +34,11 @@ namespace GDF.ConfigImport
         private ScriptableObject _dataSourceAsset;
 
         [SerializeField]
-        [Tooltip("Sheets to import. Each entry pairs a sheet name with a target ConfigRepository.")]
+        [Tooltip("Sheets to import. Each entry pairs a sheet name with a target repository, table or settings asset.")]
         private List<SheetEntry> _sheets = new List<SheetEntry>();
 
         [SerializeField]
-        [Tooltip("Optional value converters for non-primitive field types (Color, Sprite, AssetReference, List<T>). " +
+        [Tooltip("Optional value converters for non-primitive field types (Color, Sprite, AssetReference); lists and arrays of them are read element by element. " +
                  "The importer picks the first converter whose TargetType matches a field.")]
         private List<ConfigValueConverter> _converters = new List<ConfigValueConverter>();
 
@@ -125,9 +127,11 @@ namespace GDF.ConfigImport
                     continue;
                 }
 
-                if (entry.Target is not IConfigImportTarget target)
+                IConfigImportTarget target = entry.Target as IConfigImportTarget;
+                IConfigRowsImportTarget rowsTarget = entry.Target as IConfigRowsImportTarget;
+                if (target == null && rowsTarget == null)
                 {
-                    errors.Add($"{label}: target {entry.Target.name} does not implement IConfigImportTarget.");
+                    errors.Add($"{label}: target {entry.Target.name} is not a ConfigRepository, ConfigTable or ConfigSettings.");
                     continue;
                 }
 
@@ -138,10 +142,14 @@ namespace GDF.ConfigImport
                 }
 
                 Dictionary<object, int> keyRows = new Dictionary<object, int>();
+                List<int> entryRows = new List<int>();
                 List<ConfigIdCell> idCells = new List<ConfigIdCell>();
-                List<KeyValuePair<object, object>> entries = BuildEntries(label, entry, target, rows, converters, idFormat, keyRows, idCells, errors, ref blankRows);
+                int keyIndex = -1;
+                List<KeyValuePair<object, object>> entries = target != null
+                    ? BuildEntries(label, entry, target, rows, converters, idFormat, keyRows, entryRows, idCells, errors, ref blankRows, out keyIndex)
+                    : BuildRows(label, entry.Target, rowsTarget, rows, converters, entryRows, idCells, errors, ref blankRows);
                 if (entries != null)
-                    prepared.Add(new PreparedSheet(this, label, entry.Target, target, rows, entries, keyRows, idCells));
+                    prepared.Add(new PreparedSheet(this, label, entry.Target, target, rowsTarget, rows, entries, entryRows, keyRows, keyIndex, idCells));
             }
 
             return prepared;
@@ -155,10 +163,13 @@ namespace GDF.ConfigImport
             List<IConfigValueConverter> converters,
             Regex idFormat,
             Dictionary<object, int> keyRows,
+            List<int> entryRows,
             List<ConfigIdCell> idCells,
             List<string> errors,
-            ref int blankRows)
+            ref int blankRows,
+            out int keyIndex)
         {
+            keyIndex = -1;
             if (rows == null || rows.Count == 0)
             {
                 errors.Add($"{label}: the sheet is empty, there is no header row.");
@@ -169,7 +180,7 @@ namespace GDF.ConfigImport
             List<string> header = rows[0];
             string keyColumn = string.IsNullOrWhiteSpace(entry.KeyColumnName) ? DEFAULT_KEY_COLUMN : entry.KeyColumnName.Trim();
             string keyName = HeaderName.Normalize(keyColumn);
-            int keyIndex = header.FindIndex(cell => !HeaderName.IsNote(cell) && HeaderName.Normalize(cell) == keyName);
+            keyIndex = header.FindIndex(cell => !HeaderName.IsSkipped(cell) && HeaderName.Normalize(cell) == keyName);
             if (keyIndex < 0)
             {
                 errors.Add($"{label}: the key column '{keyColumn}' is missing. Headers: {string.Join(", ", header)}.");
@@ -178,7 +189,7 @@ namespace GDF.ConfigImport
 
             Type configType = target.ConfigType;
             List<string> columnErrors = new List<string>();
-            List<(int ColumnIndex, FieldInfo Field)> fieldMap = ReflectionFieldMapper.BuildFieldMap(configType, header, keyColumn, columnErrors, label);
+            List<(int ColumnIndex, FieldInfo Field)> fieldMap = ReflectionFieldMapper.BuildFieldMap(configType, header, keyColumn, columnErrors, label, true);
             errors.AddRange(columnErrors);
 
             if (columnErrors.Count > 0)
@@ -188,7 +199,7 @@ namespace GDF.ConfigImport
             for (int r = 1; r < rows.Count; r++)
             {
                 List<string> row = rows[r];
-                if (row.TrueForAll(string.IsNullOrWhiteSpace) || (row.Count > 0 && HeaderName.IsNote(row[0])))
+                if (row.TrueForAll(string.IsNullOrWhiteSpace) || (row.Count > 0 && HeaderName.IsSkipped(row[0])))
                 {
                     blankRows++;
                     continue;
@@ -226,6 +237,65 @@ namespace GDF.ConfigImport
                 errors.AddRange(rowErrors);
 
                 entries.Add(new KeyValuePair<object, object>(key, config));
+                entryRows.Add(rowIndex);
+            }
+
+            return errors.Count == errorsBefore ? entries : null;
+        }
+
+        private static List<KeyValuePair<object, object>> BuildRows(
+            string label,
+            ScriptableObject asset,
+            IConfigRowsImportTarget target,
+            List<List<string>> rows,
+            List<IConfigValueConverter> converters,
+            List<int> entryRows,
+            List<ConfigIdCell> idCells,
+            List<string> errors,
+            ref int blankRows)
+        {
+            if (rows == null || rows.Count == 0)
+            {
+                errors.Add($"{label}: the sheet is empty, there is no header row.");
+                return null;
+            }
+
+            int errorsBefore = errors.Count;
+            Type rowType = target.RowType;
+            List<(int ColumnIndex, FieldInfo Field)> fieldMap = ReflectionFieldMapper.BuildFieldMap(rowType, rows[0], null, errors, label, target.IsSingleRow);
+            if (errors.Count > errorsBefore)
+                return null;
+
+            object previous = target.IsSingleRow && target.Rows.Count == 1 ? target.Rows[0] : null;
+            List<KeyValuePair<object, object>> entries = new List<KeyValuePair<object, object>>();
+            for (int r = 1; r < rows.Count; r++)
+            {
+                List<string> row = rows[r];
+                if (row.TrueForAll(string.IsNullOrWhiteSpace) || (row.Count > 0 && HeaderName.IsSkipped(row[0])))
+                {
+                    blankRows++;
+                    continue;
+                }
+
+                int rowIndex = r;
+                object defaults = Activator.CreateInstance(rowType);
+                object config = Activator.CreateInstance(rowType);
+                if (previous != null)
+                    EditorJsonUtility.FromJsonOverwrite(EditorJsonUtility.ToJson(previous), config);
+
+                ReflectionFieldMapper.PopulateFields(config, defaults, row, fieldMap, converters, errors, column => CellAddress.Of(label, column, rowIndex), idCells);
+                entries.Add(new KeyValuePair<object, object>(null, config));
+                entryRows.Add(rowIndex);
+            }
+
+            if (target.IsSingleRow && entries.Count != 1)
+            {
+                errors.Add($"{label}: settings take exactly one row, the sheet has {entries.Count}.");
+            }
+            else if (!target.IsSingleRow && asset.GetType().GetCustomAttribute<RowCountAttribute>(true) is RowCountAttribute count
+                     && (entries.Count < count.Min || entries.Count > count.Max))
+            {
+                errors.Add($"{label}: the table takes {count.Min}…{count.Max} rows ([RowCount] on {asset.GetType().Name}), the sheet has {entries.Count}.");
             }
 
             return errors.Count == errorsBefore ? entries : null;
@@ -272,12 +342,15 @@ namespace GDF.ConfigImport
             [Tooltip("Sheet identifier passed to the data source. For Google Sheets — tab name. For local CSV files — the name listed on the source.")]
             public string SheetName;
 
-            /// <summary>Repository that receives the rows; one repository takes rows from one sheet only.</summary>
-            [Tooltip("Target ConfigRepository<TKey, TConfig> asset. One repository can be filled by one sheet only.")]
+            /// <summary>
+            /// Asset that receives the rows: a <c>ConfigRepository</c>, <c>ConfigTable</c> or <c>ConfigSettings</c>; one
+            /// asset takes rows from one sheet only.
+            /// </summary>
+            [Tooltip("Target asset: a ConfigRepository (rows by key), ConfigTable (rows in order) or ConfigSettings (one row). One asset can be filled by one sheet only.")]
             public ScriptableObject Target;
 
-            /// <summary>Column that supplies the repository key; <c>Id</c> when empty.</summary>
-            [Tooltip("Column that supplies the repository key (TKey). Defaults to 'Id' when left empty.")]
+            /// <summary>Column that supplies the repository key; <c>Id</c> when empty. Not used by tables and settings.</summary>
+            [Tooltip("Column that supplies the repository key (TKey). Defaults to 'Id' when left empty. Tables and settings have no key.")]
             public string KeyColumnName;
         }
     }

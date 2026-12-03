@@ -1,5 +1,45 @@
 # Changelog
 
+## [5.0.0] - 2026-12-03
+
+Breaking release: every field has a column or is filled in the inspector, tables and settings are import targets,
+game checks move into editor classes, lists and arrays need no converter, and the OAuth data source is gone.
+
+### Added
+
+- Tables and settings: a sheet can fill a `ConfigTable<TRow>` (rows in sheet order, optional `[RowCount(min, max)]`)
+  or a `ConfigSettings<TSettings>` (exactly one row) from `com.gdf.config-repository` 4.0.0.
+- `[ManualField]`: a field filled in the inspector; the sheet has no column for it and an import keeps its value.
+  Not allowed in table rows.
+- `ConfigImportCheck<TAsset>`: a game's own rules for one kind of asset, in an editor assembly of the game;
+  `Validate` before the write, `Apply` after it. Found automatically.
+- `IConfigImportBatch.TryGetConfigs<TConfig>`: typed rows of another sheet, from the run or, outside it, from the asset.
+- `IConfigImportSheet.AddressOf(int entry, string column)` for tables and settings.
+- Lists and arrays (`List<T>`, `T[]`) of numbers, enums, typed IDs and converter types are read inline, `;`-separated.
+- The same typed ID in two sheets that define it is an error.
+- Import and check refuse to run in Play Mode or while another run is going.
+
+### Changed (breaking)
+
+- A serialized field without a column fails the import, instead of keeping its previous value; mark inspector-filled
+  fields `[ManualField]`.
+- A column or row starting with `_` is a service column or row, like `#`. A header `_displayName` no longer fills
+  `_displayName`; write `displayName`.
+- `[ValueRange]` compares in the field's type: a `float` equal to the range end is inside.
+- `[OptionalCell]` and `[ValueRange]` move here from `com.gdf.config-repository`, into the runtime assembly
+  `GDF.ConfigImport` (attributes only, not in player builds). Config assemblies reference `GDF.ConfigImport`.
+- `IConfigImportBatch`, `IConfigImportSheet`, `IConfigImportTombstone` and `IConfigImportIssues` move here (namespace
+  `GDF.ConfigImport`); `IConfigImportSheet.Repository` becomes `Asset`. For an alias chain ending in a removal,
+  `IConfigImportTombstone.Cell` reads the final removed row.
+- `GoogleSheetsDataSource` sends the API key in the `X-goog-api-key` header, never in the URL, and masks it in errors.
+- Requires `com.gdf.config-repository` 4.0.0.
+
+### Removed
+
+- `GoogleSheetsOAuthDataSource` and its sign-in (PKCE, loopback, refresh tokens, client secret).
+- `ListConverter`: lists are read inline.
+- `EditorValidateImport` / `EditorApplyImport` on repositories: use `ConfigImportCheck<TAsset>`.
+
 ## [4.0.0] - 2026-12-02
 
 Breaking release: typed ID catalogs with reference checks, tombstones and released IDs that keep saves safe, game

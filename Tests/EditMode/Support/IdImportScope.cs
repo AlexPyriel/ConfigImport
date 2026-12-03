@@ -37,7 +37,7 @@ namespace GDF.ConfigImport.Tests
         internal void Seed(params string[] ids)
         {
             foreach (string id in ids)
-                Items.TrySet(new TestItemId(id), new TestItemConfig());
+                Items.Put(new TestItemId(id), new TestItemConfig());
         }
 
         internal void Snapshot(params string[] ids)

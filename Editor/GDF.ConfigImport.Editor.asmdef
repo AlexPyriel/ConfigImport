@@ -2,6 +2,7 @@
     "name": "GDF.ConfigImport.Editor",
     "rootNamespace": "GDF.ConfigImport",
     "references": [
+        "GDF.ConfigImport",
         "GDF.ConfigRepository",
         "Unity.Addressables",
         "Unity.Addressables.Editor"

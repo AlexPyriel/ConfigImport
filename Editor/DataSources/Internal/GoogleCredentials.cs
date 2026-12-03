@@ -4,16 +4,15 @@ using UnityEditor;
 namespace GDF.ConfigImport
 {
     /// <summary>
-    /// Where the Google secrets live: never in an asset. An environment variable wins (for CI); otherwise the value
-    /// is kept in this machine's <see cref="EditorPrefs"/>, entered through the data source inspector.
+    /// Where the Google Sheets API key lives: never in an asset. An environment variable wins (for CI); otherwise the
+    /// value is kept in this machine's <see cref="EditorPrefs"/>, entered through the data source inspector. Messages
+    /// that may echo the key show it masked.
     /// </summary>
     internal static class GoogleCredentials
     {
         internal const string API_KEY_ENVIRONMENT_VARIABLE = "GDF_GOOGLE_SHEETS_API_KEY";
-        internal const string CLIENT_SECRET_ENVIRONMENT_VARIABLE = "GDF_GOOGLE_OAUTH_CLIENT_SECRET";
 
         private const string API_KEY_PREF = "GDF.ConfigImport.GoogleSheets.ApiKey";
-        private const string SECRET_PREF_PREFIX = "GDF.ConfigImport.OAuth.";
 
         internal static bool ApiKeyFromEnvironment => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(API_KEY_ENVIRONMENT_VARIABLE));
 
@@ -21,14 +20,22 @@ namespace GDF.ConfigImport
 
         internal static void SetApiKey(string value) => Store(API_KEY_PREF, value);
 
-        internal static bool ClientSecretFromEnvironment => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(CLIENT_SECRET_ENVIRONMENT_VARIABLE));
+        /// <summary>Shows a key as its first and last four characters, so a log never carries it whole.</summary>
+        /// <param name="key">API key.</param>
+        /// <returns>The masked key; <c>****</c> for a short or empty key.</returns>
+        internal static string Mask(string key)
+        {
+            return string.IsNullOrEmpty(key) || key.Length <= 8 ? "****" : key.Substring(0, 4) + "…" + key.Substring(key.Length - 4);
+        }
 
-        internal static string ClientSecret(string clientId) =>
-            FirstNonEmpty(Environment.GetEnvironmentVariable(CLIENT_SECRET_ENVIRONMENT_VARIABLE), EditorPrefs.GetString(SecretPref(clientId), string.Empty));
-
-        internal static void SetClientSecret(string clientId, string value) => Store(SecretPref(clientId), value);
-
-        private static string SecretPref(string clientId) => SECRET_PREF_PREFIX + (clientId ?? "unassigned") + ".client_secret";
+        /// <summary>Replaces every occurrence of a key in a message with its masked form.</summary>
+        /// <param name="message">Message that may contain the key.</param>
+        /// <param name="key">API key.</param>
+        /// <returns>The message without the key.</returns>
+        internal static string Mask(string message, string key)
+        {
+            return string.IsNullOrEmpty(message) || string.IsNullOrEmpty(key) ? message : message.Replace(key, Mask(key));
+        }
 
         private static void Store(string pref, string value)
         {

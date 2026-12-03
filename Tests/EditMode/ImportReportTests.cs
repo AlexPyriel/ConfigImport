@@ -16,7 +16,7 @@ namespace GDF.ConfigImport.Tests
         {
             LogAssert.ignoreFailingMessages = true;
             _scope = new IdImportScope();
-            _scope.Import("Id,Price\nsword,1\nlamp,2\ntorch,3");
+            _scope.Import("Id,Price,UpgradesTo,Parts\nsword,1\nlamp,2\ntorch,3");
         }
 
         [TearDown]
@@ -25,7 +25,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void Check_ReportsChanges_AndWritesNothing()
         {
-            _scope.Fixture.Source.Set("items", "Id,Price\nsword,1\nlamp,20\nrope,4");
+            _scope.Fixture.Source.Set("items", "Id,Price,UpgradesTo,Parts\nsword,1\nlamp,20\nrope,4");
 
             ImportResult result = _scope.Fixture.Importer.Check();
 
@@ -44,7 +44,7 @@ namespace GDF.ConfigImport.Tests
         {
             EditorUtility.ClearDirty(_scope.Items);
 
-            ImportResult result = _scope.Import("Id,Price\nsword,1\nlamp,2\ntorch,3");
+            ImportResult result = _scope.Import("Id,Price,UpgradesTo,Parts\nsword,1\nlamp,2\ntorch,3");
 
             Assert.That(result.Success, Is.True, ImporterFixture.Describe(result));
             Assert.That(result.Changes, Is.Empty);

@@ -1,13 +1,12 @@
 namespace GDF.ConfigImport
 {
-    /// <summary>HTTP calls of the Google data sources; tests replace it.</summary>
+    /// <summary>HTTP calls of the Google Sheets data source; tests replace it.</summary>
     internal interface ISheetsHttp
     {
-        /// <summary>Sends a GET, or a form POST when <paramref name="formBody"/> is set.</summary>
-        /// <param name="url">Request URL.</param>
-        /// <param name="formBody">URL-encoded form body, or <see langword="null"/> for a GET.</param>
-        /// <param name="bearerToken">OAuth access token, or <see langword="null"/>.</param>
+        /// <summary>Sends a GET with the API key in the <c>X-goog-api-key</c> header, never in the URL.</summary>
+        /// <param name="url">Request URL, without the key.</param>
+        /// <param name="apiKey">Google API key.</param>
         /// <returns>The response, or a transport error.</returns>
-        HttpResponse Send(string url, string formBody, string bearerToken);
+        public HttpResponse Get(string url, string apiKey);
     }
 }

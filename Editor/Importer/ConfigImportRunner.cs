@@ -63,6 +63,9 @@ namespace GDF.ConfigImport
         public static ImportResult SnapshotReleasedIds(IReadOnlyList<ConfigImporter> importers)
         {
             ImportResult result = ImportResult.Empty();
+            if (Refuse(ref result))
+                return result;
+
             foreach (ConfigImporter importer in importers ?? Array.Empty<ConfigImporter>())
             {
                 if (importer == null)
@@ -95,10 +98,42 @@ namespace GDF.ConfigImport
             return result;
         }
 
+        private static bool _running;
+
+        /// <summary>Refuses a run in Play Mode or while another run is going, with an error in the result.</summary>
+        private static bool Refuse(ref ImportResult result)
+        {
+            string reason = EditorApplication.isPlayingOrWillChangePlaymode
+                ? "Config import does not run in Play Mode: exit Play Mode and run it again."
+                : _running ? "Another config import is running; wait for it to finish." : null;
+            if (reason == null)
+                return false;
+
+            result.Errors.Add(reason);
+            result.Success = false;
+            return true;
+        }
+
         private static ImportResult Run(IReadOnlyList<ConfigImporter> importers, bool dryRun)
         {
             ImportResult result = ImportResult.Empty();
             result.DryRun = dryRun;
+            if (Refuse(ref result))
+                return result;
+
+            _running = true;
+            try
+            {
+                return RunCore(importers, dryRun, result);
+            }
+            finally
+            {
+                _running = false;
+            }
+        }
+
+        private static ImportResult RunCore(IReadOnlyList<ConfigImporter> importers, bool dryRun, ImportResult result)
+        {
             if (importers == null || importers.Count == 0)
             {
                 result.Errors.Add("No ConfigImporter assets were found.");
@@ -119,7 +154,7 @@ namespace GDF.ConfigImport
 
                     string owner = $"{importer.name} / {entry.SheetName}";
                     if (owners.TryGetValue(entry.Target, out string first))
-                        result.Errors.Add($"Repository '{entry.Target.name}' is filled by both '{first}' and '{owner}'; the second import would erase the first.");
+                        result.Errors.Add($"Asset '{entry.Target.name}' is filled by both '{first}' and '{owner}'; the second import would erase the first.");
                     else
                         owners[entry.Target] = owner;
                 }
@@ -135,6 +170,13 @@ namespace GDF.ConfigImport
             }
 
             result.RowsSkipped = blankRows;
+            if (result.Errors.Count > 0)
+            {
+                result.Success = false;
+                return result;
+            }
+
+            CheckDuplicateIds(prepared, result.Errors);
             if (result.Errors.Count > 0)
             {
                 result.Success = false;
@@ -159,15 +201,22 @@ namespace GDF.ConfigImport
 
             ImportBatch batch = new ImportBatch(prepared, allTombstones, catalog);
             ImportIssues issues = new ImportIssues(result.Errors, result.Warnings);
+            List<IConfigImportCheck> checks = ConfigImportChecks.Create(result.Errors);
             foreach (PreparedSheet sheet in prepared)
             {
-                try
+                foreach (IConfigImportCheck check in checks)
                 {
-                    sheet.Target.ValidateImport(batch, issues);
-                }
-                catch (Exception exception)
-                {
-                    result.Errors.Add($"{sheet.Label}: the check of repository '{sheet.Repository.name}' threw: {exception.Message}");
+                    if (!check.AssetType.IsInstanceOfType(sheet.Asset))
+                        continue;
+
+                    try
+                    {
+                        check.Validate(sheet.Asset, batch, issues);
+                    }
+                    catch (Exception exception)
+                    {
+                        result.Errors.Add($"{sheet.Label}: check {check.GetType().Name} of '{sheet.Asset.name}' threw: {exception.Message}");
+                    }
                 }
             }
 
@@ -181,10 +230,10 @@ namespace GDF.ConfigImport
             foreach (PreparedSheet sheet in prepared)
             {
                 List<TombstoneEntry> retired = null;
-                if (ConfigIdFactory.IsIdType(sheet.Target.KeyType) && tombstones.TryGetValue(sheet.Importer, out List<TombstoneEntry> importerTombstones))
+                if (sheet.IsIdKeyed && tombstones.TryGetValue(sheet.Importer, out List<TombstoneEntry> importerTombstones))
                     retired = importerTombstones.FindAll(entry => entry.IdType == sheet.Target.KeyType);
 
-                RepositoryChanges changes = Diff(sheet, retired);
+                RepositoryChanges changes = sheet.IsKeyed ? Diff(sheet, retired) : DiffRows(sheet);
                 plan.Add((sheet, changes, retired));
                 result.RowsImported += sheet.Entries.Count;
                 if (changes.HasChanges)
@@ -202,35 +251,46 @@ namespace GDF.ConfigImport
                 if (!changes.HasChanges)
                     continue;
 
-                if (changes.Added.Count > 0 || changes.Changed.Count > 0 || changes.Removed.Count > 0)
+                if (!sheet.IsKeyed)
+                {
+                    if (!sheet.RowsTarget.TrySetRows(sheet.Values()))
+                        result.Errors.Add($"Asset '{sheet.Asset.name}' rejected the rows of {sheet.Label}.");
+                }
+                else if (changes.Added.Count > 0 || changes.Changed.Count > 0 || changes.Removed.Count > 0)
                 {
                     sheet.Target.Clear();
                     foreach (KeyValuePair<object, object> pair in sheet.Entries)
                     {
                         if (!sheet.Target.TrySet(pair.Key, pair.Value))
-                            result.Errors.Add($"Repository '{sheet.Repository.name}' rejected key '{pair.Key}'.");
+                            result.Errors.Add($"Repository '{sheet.Asset.name}' rejected key '{pair.Key}'.");
                     }
                 }
 
                 if (changes.TombstonesChanged)
                     WriteRetired(sheet, retired, result.Errors);
 
-                EditorUtility.SetDirty(sheet.Repository);
-                AssetDatabase.SaveAssetIfDirty(sheet.Repository);
+                EditorUtility.SetDirty(sheet.Asset);
+                AssetDatabase.SaveAssetIfDirty(sheet.Asset);
             }
 
             foreach (PreparedSheet sheet in prepared)
             {
-                try
+                foreach (IConfigImportCheck check in checks)
                 {
-                    sheet.Target.ApplyImport(batch);
-                }
-                catch (Exception exception)
-                {
-                    result.Errors.Add($"{sheet.Label}: repository '{sheet.Repository.name}' failed to apply the import: {exception.Message}");
+                    if (!check.AssetType.IsInstanceOfType(sheet.Asset))
+                        continue;
+
+                    try
+                    {
+                        check.Apply(sheet.Asset, batch);
+                    }
+                    catch (Exception exception)
+                    {
+                        result.Errors.Add($"{sheet.Label}: check {check.GetType().Name} failed to apply the import to '{sheet.Asset.name}': {exception.Message}");
+                    }
                 }
 
-                AssetDatabase.SaveAssetIfDirty(sheet.Repository);
+                AssetDatabase.SaveAssetIfDirty(sheet.Asset);
             }
 
             result.Success = result.Errors.Count == 0;
@@ -279,7 +339,7 @@ namespace GDF.ConfigImport
                 Dictionary<Type, HashSet<string>> newKeys = new Dictionary<Type, HashSet<string>>();
                 foreach (PreparedSheet sheet in prepared)
                 {
-                    if (sheet.Importer != importer || !ConfigIdFactory.IsIdType(sheet.Target.KeyType))
+                    if (sheet.Importer != importer || !sheet.IsIdKeyed)
                         continue;
 
                     if (!newKeys.TryGetValue(sheet.Target.KeyType, out HashSet<string> keys))
@@ -299,7 +359,7 @@ namespace GDF.ConfigImport
                     if (sheet.Importer != importer || sheet.RemovedKeys.Count == 0)
                         continue;
 
-                    if (!ConfigIdFactory.IsIdType(sheet.Target.KeyType))
+                    if (!sheet.IsIdKeyed)
                     {
                         warnings.Add($"{sheet.Label}: {sheet.RemovedKeys.Count} row(s) leave the sheet and will be removed: {Preview(sheet.RemovedKeys)}.");
                         continue;
@@ -363,7 +423,28 @@ namespace GDF.ConfigImport
             foreach (object key in sheet.RemovedKeys)
                 removed.Add(key?.ToString());
 
-            return new RepositoryChanges(sheet.Repository.name, added, changed, removed, retired != null && RetiredDiffers(sheet.Target, retired));
+            return new RepositoryChanges(sheet.Asset.name, added, changed, removed, retired != null && RetiredDiffers(sheet.Target, retired));
+        }
+
+        private static RepositoryChanges DiffRows(PreparedSheet sheet)
+        {
+            IReadOnlyList<object> previous = sheet.RowsTarget.Rows;
+            List<string> added = new List<string>();
+            List<string> changed = new List<string>();
+            List<string> removed = new List<string>();
+            for (int i = 0; i < sheet.Entries.Count; i++)
+            {
+                object row = sheet.Entries[i].Value;
+                if (i >= previous.Count)
+                    added.Add("#" + (i + 1));
+                else if (previous[i] == null || EditorJsonUtility.ToJson(previous[i]) != EditorJsonUtility.ToJson(row))
+                    changed.Add("#" + (i + 1));
+            }
+
+            for (int i = sheet.Entries.Count; i < previous.Count; i++)
+                removed.Add("#" + (i + 1));
+
+            return new RepositoryChanges(sheet.Asset.name, added, changed, removed, false);
         }
 
         private static bool RetiredDiffers(IConfigImportTarget target, List<TombstoneEntry> retired)
@@ -405,7 +486,7 @@ namespace GDF.ConfigImport
                 }
 
                 if (!written)
-                    errors.Add($"Repository '{sheet.Repository.name}' rejected the tombstone of '{entry.OldId}'.");
+                    errors.Add($"Repository '{sheet.Asset.name}' rejected the tombstone of '{entry.OldId}'.");
             }
         }
 
@@ -414,7 +495,7 @@ namespace GDF.ConfigImport
             List<Type> types = new List<Type>();
             foreach (PreparedSheet sheet in prepared)
             {
-                if (sheet.Importer == importer && ConfigIdFactory.IsIdType(sheet.Target.KeyType) && !types.Contains(sheet.Target.KeyType))
+                if (sheet.Importer == importer && sheet.IsIdKeyed && !types.Contains(sheet.Target.KeyType))
                     types.Add(sheet.Target.KeyType);
             }
 
@@ -449,6 +530,25 @@ namespace GDF.ConfigImport
             }
 
             return string.Join(", ", names);
+        }
+
+        private static void CheckDuplicateIds(List<PreparedSheet> sheets, List<string> errors)
+        {
+            Dictionary<(Type, string), PreparedSheet> owners = new Dictionary<(Type, string), PreparedSheet>();
+            foreach (PreparedSheet sheet in sheets)
+            {
+                if (!sheet.IsIdKeyed)
+                    continue;
+
+                foreach (KeyValuePair<object, object> entry in sheet.Entries)
+                {
+                    string id = ((IConfigId)entry.Key).Value;
+                    if (owners.TryGetValue((sheet.Target.KeyType, id), out PreparedSheet first))
+                        errors.Add($"{sheet.KeyAddress(entry.Key)}: {sheet.Target.KeyType.Name} '{id}' is already defined at {first.KeyAddress(entry.Key)}; one ID belongs to one sheet.");
+                    else
+                        owners[(sheet.Target.KeyType, id)] = sheet;
+                }
+            }
         }
 
         private static void CheckReferences(List<PreparedSheet> sheets, IdCatalog catalog, List<string> errors)

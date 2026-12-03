@@ -42,7 +42,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void KeyOutsideIdFormat_Fails_WithAddress()
         {
-            _fixture.Source.Set("items", "Id,Price\nSword,10");
+            _fixture.Source.Set("items", "Id,Price,UpgradesTo,Parts\nSword,10");
 
             ImportResult result = _fixture.Importer.Reload();
 
@@ -56,7 +56,7 @@ namespace GDF.ConfigImport.Tests
             SerializedObject so = new(_fixture.Importer);
             so.FindProperty("_idPattern").stringValue = "^[A-Za-z_]+$";
             so.ApplyModifiedPropertiesWithoutUndo();
-            _fixture.Source.Set("items", "Id,Price\nSword,10\nsword,1");
+            _fixture.Source.Set("items", "Id,Price,UpgradesTo,Parts\nSword,10\nsword,1");
 
             ImportResult result = _fixture.Importer.Reload();
 
@@ -66,7 +66,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void References_ToKeysOfThisRun_Pass()
         {
-            _fixture.Source.Set("items", "Id,UpgradesTo,Parts\nsword,sword_2,hilt;blade\nsword_2,,\nhilt,,\nblade,,");
+            _fixture.Source.Set("items", "Id,UpgradesTo,Parts,Price\nsword,sword_2,hilt;blade\nsword_2,,\nhilt,,\nblade,,");
 
             ImportResult result = _fixture.Importer.Reload();
 
@@ -79,7 +79,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void MissingReference_Fails_WithAddress_AndWritesNothing()
         {
-            _fixture.Source.Set("items", "Id,UpgradesTo\nsword,gold_sword");
+            _fixture.Source.Set("items", "Id,UpgradesTo,Price,Parts\nsword,gold_sword");
 
             ImportResult result = _fixture.Importer.Reload();
 
@@ -91,7 +91,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void MissingReference_InList_Fails()
         {
-            _fixture.Source.Set("items", "Id,Parts\nsword,hilt;ghost\nhilt,");
+            _fixture.Source.Set("items", "Id,Parts,Price,UpgradesTo\nsword,hilt;ghost\nhilt,");
 
             ImportResult result = _fixture.Importer.Reload();
 
@@ -102,7 +102,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void ReferenceFromAnotherSheet_IsChecked()
         {
-            _fixture.Source.Set("items", "Id\nlamp");
+            _fixture.Source.Set("items", "Id,Price,UpgradesTo,Parts\nlamp");
 
             ImportResult result = _fixture.Importer.Reload();
 
@@ -113,7 +113,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void ReferenceToCatalogWithoutRepository_Fails()
         {
-            _fixture.Source.Set("items", "Id\nsword");
+            _fixture.Source.Set("items", "Id,Price,UpgradesTo,Parts\nsword");
             _fixture.Source.Set("loot", "Id,Item,Recipe\nchest,sword,bread");
 
             ImportResult result = _fixture.Importer.Reload();

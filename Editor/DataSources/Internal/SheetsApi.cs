@@ -13,14 +13,13 @@ namespace GDF.ConfigImport
     {
         private const string VALUES_URL = "https://sheets.googleapis.com/v4/spreadsheets/{0}/values/{1}?majorDimension=ROWS&valueRenderOption={2}";
 
-        internal static string ValuesUrl(string spreadsheetId, string sheetName, ECellValues values, string apiKey)
+        internal static string ValuesUrl(string spreadsheetId, string sheetName, ECellValues values)
         {
-            string url = string.Format(
+            return string.Format(
                 VALUES_URL,
                 Uri.EscapeDataString(spreadsheetId),
                 Uri.EscapeDataString(QuoteSheet(sheetName)),
                 values == ECellValues.Raw ? "UNFORMATTED_VALUE" : "FORMATTED_VALUE");
-            return apiKey == null ? url : url + "&key=" + Uri.EscapeDataString(apiKey);
         }
 
         // A1 notation: a tab name in single quotes, inner quotes doubled.

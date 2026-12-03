@@ -2,6 +2,7 @@
     "name": "GDF.ConfigImport.Tests",
     "rootNamespace": "GDF.ConfigImport.Tests",
     "references": [
+        "GDF.ConfigImport",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner",
         "GDF.ConfigImport.Editor",

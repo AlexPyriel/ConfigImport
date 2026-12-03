@@ -6,8 +6,8 @@ using UnityEngine;
 namespace GDF.ConfigImport.Tests
 {
     /// <summary>
-    /// Google data sources on scripted HTTP: tab by name through the Sheets API (CI-02, CI-05), the API key and
-    /// client secret outside the asset with PKCE (CI-17), and a sign-in that survives being offline (CI-11).
+    /// The Google Sheets data source on scripted HTTP: tab by name through the Sheets API (CI-02, CI-05), the API key
+    /// outside the asset and the URL, masked in errors (CI-17).
     /// </summary>
     public sealed class GoogleSourcesTests
     {
@@ -37,7 +37,9 @@ namespace GDF.ConfigImport.Tests
             Assert.That(rows[2][1], Is.EqualTo("12345678901"));
             Assert.That(http.Requests[0].Url, Does.Contain("valueRenderOption=UNFORMATTED_VALUE"));
             Assert.That(http.Requests[0].Url, Does.Contain("values/%27Items%27"));
-            Assert.That(http.Requests[0].Url, Does.Contain("key=test-key"));
+            Assert.That(http.Requests[0].Url, Does.Not.Contain("key="));
+            Assert.That(http.Requests[0].Url, Does.Not.Contain("test-key"));
+            Assert.That(http.Requests[0].ApiKey, Is.EqualTo("test-key"));
         }
 
         [Test]
@@ -93,68 +95,27 @@ namespace GDF.ConfigImport.Tests
 
         // CI-17
         [Test]
-        public void SecretsAreNotSerializedIntoTheAsset()
+        public void ApiKeyIsNotSerializedIntoTheAsset()
         {
-            Assert.That(new SerializedObject(Track(ScriptableObject.CreateInstance<GoogleSheetsOAuthDataSource>())).FindProperty("_clientSecret"), Is.Null);
             Assert.That(new SerializedObject(Track(ScriptableObject.CreateInstance<GoogleSheetsDataSource>())).FindProperty("_apiKey"), Is.Null);
         }
 
         // CI-17
         [Test]
-        public void PkceChallenge_MatchesTheRfcExample()
+        public void ErrorsShowTheApiKeyMasked()
         {
-            Assert.That(Pkce.Challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), Is.EqualTo("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
-            Assert.That(Pkce.CreateVerifier(), Has.Length.EqualTo(64));
-        }
-
-        // CI-11
-        [Test]
-        public void OfflineRefresh_KeepsTheSignIn()
-        {
+            const string key = "AIzaSyTESTKEY1234567890wxyz";
             FakeHttp http = new();
-            http.Offline();
-            FakeTokenStore tokens = new();
-            tokens.SetRefreshToken("client", "refresh-1");
-            GoogleSheetsOAuthDataSource source = OAuth(http, tokens);
+            http.Reply(400, "{\"error\":{\"code\":400,\"message\":\"API key " + key + " not valid.\"}}");
+            http.Offline("Could not resolve https://host/?key=" + key);
+            GoogleSheetsDataSource source = Public(http);
+            source.ApiKeyProvider = () => key;
 
-            Assert.That(source.TryFetch("Items", ECellValues.Raw, out _, out string error), Is.False);
+            source.TryFetch("Items", ECellValues.Raw, out _, out string rejected);
+            source.TryFetch("Items", ECellValues.Raw, out _, out string offline);
 
-            Assert.That(error, Does.Contain("Could not reach Google"));
-            Assert.That(tokens.GetRefreshToken("client"), Is.EqualTo("refresh-1"));
-        }
-
-        // CI-11
-        [Test]
-        public void RevokedSignIn_IsDroppedAndBatchModeDoesNotOpenABrowser()
-        {
-            FakeHttp http = new();
-            http.Reply(400, "{\"error\":\"invalid_grant\",\"error_description\":\"Token has been expired or revoked.\"}");
-            FakeTokenStore tokens = new();
-            tokens.SetRefreshToken("client", "refresh-1");
-            GoogleSheetsOAuthDataSource source = OAuth(http, tokens);
-
-            Assert.That(source.TryFetch("Items", ECellValues.Raw, out _, out string error), Is.False);
-
-            Assert.That(tokens.GetRefreshToken("client"), Is.Empty);
-            Assert.That(error, Does.Contain("Batch mode"));
-            Assert.That(http.Requests, Has.Count.EqualTo(1));
-        }
-
-        [Test]
-        public void ValidSignIn_ReadsTheTabWithTheAccessToken()
-        {
-            FakeHttp http = new();
-            http.Reply(200, "{\"access_token\":\"access-1\",\"expires_in\":3599}");
-            http.Reply(200, VALUES_OK);
-            FakeTokenStore tokens = new();
-            tokens.SetRefreshToken("client", "refresh-1");
-            GoogleSheetsOAuthDataSource source = OAuth(http, tokens);
-
-            Assert.That(source.TryFetch("Items", ECellValues.Raw, out List<List<string>> rows, out string error), Is.True, error);
-
-            Assert.That(rows, Has.Count.EqualTo(3));
-            Assert.That(http.Requests[0].Form, Does.Not.Contain("client_secret"), "No secret is sent when none is configured.");
-            Assert.That(http.Requests[1].Token, Is.EqualTo("access-1"));
+            Assert.That(rejected, Does.Not.Contain(key).And.Contain("AIza…wxyz"));
+            Assert.That(offline, Does.Not.Contain(key).And.Contain("AIza…wxyz"));
         }
 
         private GoogleSheetsDataSource Public(FakeHttp http)
@@ -163,18 +124,6 @@ namespace GDF.ConfigImport.Tests
             SetString(source, "_spreadsheetId", "sheet-id");
             source.Http = http;
             source.ApiKeyProvider = () => "test-key";
-            return source;
-        }
-
-        private GoogleSheetsOAuthDataSource OAuth(FakeHttp http, FakeTokenStore tokens)
-        {
-            GoogleSheetsOAuthDataSource source = Track(ScriptableObject.CreateInstance<GoogleSheetsOAuthDataSource>());
-            SetString(source, "_spreadsheetId", "sheet-id");
-            SetString(source, "_clientId", "client");
-            source.Http = http;
-            source.Tokens = tokens;
-            source.ClientSecretProvider = _ => null;
-            source.IsBatchMode = () => true;
             return source;
         }
 

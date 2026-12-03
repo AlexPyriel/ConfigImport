@@ -23,7 +23,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void RemovedId_WithoutSnapshot_IsAWarning()
         {
-            ImportResult result = _scope.Import("Id\nsword");
+            ImportResult result = _scope.Import("Id,Price,UpgradesTo,Parts\nsword");
 
             Assert.That(result.Success, Is.True, ImporterFixture.Describe(result));
             Assert.That(string.Join(" / ", result.Warnings), Does.Contain("lamp").And.Contain("no released IDs snapshot"));
@@ -35,7 +35,7 @@ namespace GDF.ConfigImport.Tests
         {
             _scope.Snapshot("sword", "lamp");
 
-            ImportResult result = _scope.Import("Id\nsword");
+            ImportResult result = _scope.Import("Id,Price,UpgradesTo,Parts\nsword");
 
             Assert.That(result.Success, Is.False);
             Assert.That(ImporterFixture.Describe(result), Does.Contain("lamp").And.Contain("released"));
@@ -47,7 +47,7 @@ namespace GDF.ConfigImport.Tests
         {
             _scope.Snapshot("sword", "lamp");
 
-            ImportResult result = _scope.Import("Id\nsword", "old_id,catalog,kind,target\nlamp,TestItemId,removed,");
+            ImportResult result = _scope.Import("Id,Price,UpgradesTo,Parts\nsword", "old_id,catalog,kind,target\nlamp,TestItemId,removed,");
 
             Assert.That(result.Success, Is.True, ImporterFixture.Describe(result));
             Assert.That(_scope.Items.Resolve(new TestItemId("lamp"), out _), Is.EqualTo(EConfigKeyState.Removed));
@@ -58,7 +58,7 @@ namespace GDF.ConfigImport.Tests
         {
             _scope.Snapshot("sword");
 
-            ImportResult result = _scope.Import("Id\nsword");
+            ImportResult result = _scope.Import("Id,Price,UpgradesTo,Parts\nsword");
 
             Assert.That(result.Success, Is.True, ImporterFixture.Describe(result));
             Assert.That(string.Join(" / ", result.Warnings), Does.Contain("never released"));
@@ -69,7 +69,7 @@ namespace GDF.ConfigImport.Tests
         {
             _scope.Snapshot("sword", "lamp", "torch");
 
-            ImportResult result = _scope.Import("Id\nsword\nlamp");
+            ImportResult result = _scope.Import("Id,Price,UpgradesTo,Parts\nsword\nlamp");
 
             Assert.That(result.Success, Is.False);
             Assert.That(ImporterFixture.Describe(result), Does.Contain("TestItemId:torch"));

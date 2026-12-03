@@ -8,8 +8,8 @@ namespace GDF.ConfigImport
     /// Data source for Google spreadsheets shared as "Anyone with the link - Viewer", read through the Google Sheets
     /// API with an API key. A tab is chosen by name; an unknown name is an error. The API key is not stored in the
     /// asset: set it in the inspector (kept in this machine's EditorPrefs) or in the
-    /// <c>GDF_GOOGLE_SHEETS_API_KEY</c> environment variable. Private sheets require
-    /// <see cref="GoogleSheetsOAuthDataSource"/>.
+    /// <c>GDF_GOOGLE_SHEETS_API_KEY</c> environment variable. The key goes in a request header, never in the URL, and
+    /// errors show it masked.
     /// </summary>
     [CreateAssetMenu(menuName = "GDF/Config Import/Data Source/Google Sheets (public)", fileName = "GoogleSheetsDataSource", order = 1)]
     public sealed class GoogleSheetsDataSource : ScriptableObject, IDataSource
@@ -65,8 +65,10 @@ namespace GDF.ConfigImport
             }
 
             string sheet = sheetName.Trim();
-            HttpResponse response = Http.Send(SheetsApi.ValuesUrl(_spreadsheetId, sheet, values, apiKey), null, null);
-            return SheetsApi.TryReadValues(response, sheet, out rows, out error);
+            HttpResponse response = Http.Get(SheetsApi.ValuesUrl(_spreadsheetId, sheet, values), apiKey);
+            bool read = SheetsApi.TryReadValues(response, sheet, out rows, out error);
+            error = GoogleCredentials.Mask(error, apiKey);
+            return read;
         }
     }
 }

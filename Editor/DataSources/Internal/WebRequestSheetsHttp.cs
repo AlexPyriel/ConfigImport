@@ -16,16 +16,13 @@ namespace GDF.ConfigImport
         private const int TIMEOUT_SECONDS = 30;
         private const int POLL_MILLISECONDS = 10;
 
-        public HttpResponse Send(string url, string formBody, string bearerToken)
+        public HttpResponse Get(string url, string apiKey)
         {
             try
             {
-                using UnityWebRequest request = formBody == null
-                    ? UnityWebRequest.Get(url)
-                    : UnityWebRequest.Post(url, formBody, "application/x-www-form-urlencoded");
+                using UnityWebRequest request = UnityWebRequest.Get(url);
                 request.timeout = TIMEOUT_SECONDS;
-                if (bearerToken != null)
-                    request.SetRequestHeader("Authorization", "Bearer " + bearerToken);
+                request.SetRequestHeader("X-goog-api-key", apiKey ?? string.Empty);
 
                 UnityWebRequestAsyncOperation operation = request.SendWebRequest();
                 while (!operation.isDone)
@@ -33,7 +30,7 @@ namespace GDF.ConfigImport
 
                 // A reply with an error status still carries its body; only a missing reply is a transport error.
                 if (request.responseCode == 0)
-                    return new HttpResponse(0, null, string.IsNullOrEmpty(request.error) ? "No response." : request.error);
+                    return new HttpResponse(0, null, string.IsNullOrEmpty(request.error) ? "No response." : GoogleCredentials.Mask(request.error, apiKey));
 
                 byte[] data = request.downloadHandler?.data;
                 string body = data == null ? string.Empty : new UTF8Encoding(false).GetString(data);
@@ -41,7 +38,7 @@ namespace GDF.ConfigImport
             }
             catch (Exception exception)
             {
-                return new HttpResponse(0, null, exception.Message);
+                return new HttpResponse(0, null, GoogleCredentials.Mask(exception.Message, apiKey));
             }
         }
     }

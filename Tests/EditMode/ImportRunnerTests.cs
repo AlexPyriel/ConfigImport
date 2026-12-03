@@ -21,9 +21,9 @@ namespace GDF.ConfigImport.Tests
             try
             {
                 ItemsRepository repository = first.Repository<ItemsRepository>();
-                repository.TrySet("old", new ItemConfig { Hp = 5 });
-                first.Source.Set("items", "Id,Hp\na,1");
-                second.Source.Set("items", "Id,Hp\nb,2");
+                repository.Put("old", new ItemConfig { Hp = 5 });
+                first.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\na,1");
+                second.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\nb,2");
                 first.AddSheet("items", repository);
                 second.AddSheet("items", repository);
 
@@ -45,7 +45,7 @@ namespace GDF.ConfigImport.Tests
             ImporterFixture fixture = new();
             try
             {
-                fixture.Source.Set("items", "Id,Hp\na,1");
+                fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\na,1");
                 fixture.AddSheet("items", fixture.Repository<ItemsRepository>());
 
                 fixture.Importer.Reload();

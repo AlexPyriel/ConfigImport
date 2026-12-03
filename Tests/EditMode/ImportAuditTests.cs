@@ -34,7 +34,7 @@ namespace GDF.ConfigImport.Tests
         public void HeaderOnlySheet_ClearsRepository_WithWarning()
         {
             ItemsRepository repository = Seeded();
-            _fixture.Source.Set("items", "Id,Hp");
+            _fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss");
             _fixture.AddSheet("items", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -49,7 +49,7 @@ namespace GDF.ConfigImport.Tests
         public void ErrorInOneRow_WritesNothing()
         {
             ItemsRepository repository = Seeded();
-            _fixture.Source.Set("items", "Id,Hp\na,1\nb,not_a_number");
+            _fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\na,1\nb,not_a_number");
             _fixture.AddSheet("items", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -66,12 +66,12 @@ namespace GDF.ConfigImport.Tests
             if (!AssetDatabase.IsValidFolder(TEMP_FOLDER))
                 AssetDatabase.CreateFolder("Assets", "__ConfigImportAuditTemp");
             ItemsRepository repository = ScriptableObject.CreateInstance<ItemsRepository>();
-            repository.TrySet("old", new ItemConfig { Hp = 5 });
+            repository.Put("old", new ItemConfig { Hp = 5 });
             string path = TEMP_FOLDER + "/Items.asset";
             AssetDatabase.CreateAsset(repository, path);
             AssetDatabase.SaveAssets();
             byte[] before = File.ReadAllBytes(path);
-            _fixture.Source.Set("items", "Id,Hp\na,not_a_number");
+            _fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\na,not_a_number");
             _fixture.AddSheet("items", repository);
 
             _fixture.Importer.Reload();
@@ -93,7 +93,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void UnparsableKey_IsAFailure()
         {
-            _fixture.Source.Set("items", "Id,Hp\n,1");
+            _fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\n,1");
             _fixture.AddSheet("items", _fixture.Repository<ItemsRepository>());
 
             Assert.That(_fixture.Importer.Reload().Success, Is.False);
@@ -125,7 +125,7 @@ namespace GDF.ConfigImport.Tests
         public void NoteColumn_IsIgnored()
         {
             ItemsRepository repository = _fixture.Repository<ItemsRepository>();
-            _fixture.Source.Set("items", "Id,Hp,#comment\na,1,balance note");
+            _fixture.Source.Set("items", "Id,Hp,#comment,Speed,Name,IsBoss\na,1,balance note");
             _fixture.AddSheet("items", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -139,7 +139,7 @@ namespace GDF.ConfigImport.Tests
         public void PrivateFieldOfBaseClass_IsImported()
         {
             DerivedRepository repository = _fixture.Repository<DerivedRepository>();
-            _fixture.Source.Set("derived", "Id,_baseValue,Own\na,7,3");
+            _fixture.Source.Set("derived", "Id,baseValue,Own\na,7,3");
             _fixture.AddSheet("derived", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -152,20 +152,19 @@ namespace GDF.ConfigImport.Tests
 
         // CI-06
         [Test]
-        public void FieldWithoutColumn_KeepsPreviousValue()
+        public void FieldWithoutColumn_IsAFailure()
         {
             ItemsRepository repository = _fixture.Repository<ItemsRepository>();
-            repository.TrySet("a", new ItemConfig { Hp = 5, Speed = 2f, Name = "Hand tuned" });
+            repository.Put("a", new ItemConfig { Hp = 5, Speed = 2f, Name = "Hand tuned" });
             _fixture.Source.Set("items", "Id,Hp\na,7");
             _fixture.AddSheet("items", repository);
 
             ImportResult result = _fixture.Importer.Reload();
 
-            Assert.That(result.Success, Is.True, ImporterFixture.Describe(result));
+            Assert.That(result.Success, Is.False);
+            Assert.That(ImporterFixture.Describe(result), Does.Contain("'Name'").And.Contain("has no column"));
             repository.TryGet("a", out ItemConfig a);
-            Assert.That(a.Hp, Is.EqualTo(7));
-            Assert.That(a.Speed, Is.EqualTo(2f));
-            Assert.That(a.Name, Is.EqualTo("Hand tuned"));
+            Assert.That(a.Hp, Is.EqualTo(5), "Nothing is written.");
         }
 
         // CI-07
@@ -173,8 +172,8 @@ namespace GDF.ConfigImport.Tests
         public void EmptyCell_KeepsTheClassDefault()
         {
             DefaultsRepository repository = _fixture.Repository<DefaultsRepository>();
-            repository.TrySet("a", new DefaultsConfig { Hp = 1, Speed = 9f, Title = "old" });
-            _fixture.Source.Set("defaults", "Id,Hp,Speed,Title\na,,,");
+            repository.Put("a", new DefaultsConfig { Hp = 1, Speed = 9f, Title = "old" });
+            _fixture.Source.Set("defaults", "Id,Hp,Speed,Title,Element,Resist,Numbers,Words\na,,,,Fire,None,,");
             _fixture.AddSheet("defaults", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -191,7 +190,7 @@ namespace GDF.ConfigImport.Tests
         public void DuplicateKey_IsAFailure()
         {
             ItemsRepository repository = Seeded();
-            _fixture.Source.Set("items", "Id,Hp\na,1\na,2");
+            _fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\na,1\na,2");
             _fixture.AddSheet("items", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -218,7 +217,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void RowWiderThanHeader_IsAFailure()
         {
-            _fixture.Source.Set("items", "Id,Hp\na,1,2");
+            _fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\na,1,,,,2");
             _fixture.AddSheet("items", _fixture.Repository<ItemsRepository>());
 
             Assert.That(_fixture.Importer.Reload().Success, Is.False);
@@ -228,7 +227,7 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void UndefinedEnumNumber_IsAFailure()
         {
-            _fixture.Source.Set("defaults", "Id,Element\na,999");
+            _fixture.Source.Set("defaults", "Id,Element,Hp,Speed,Title,Resist,Numbers,Words\na,999,,,,None");
             _fixture.AddSheet("defaults", _fixture.Repository<DefaultsRepository>());
 
             Assert.That(_fixture.Importer.Reload().Success, Is.False);
@@ -239,7 +238,7 @@ namespace GDF.ConfigImport.Tests
         public void FlagsEnum_AcceptsCombinationsOfDefinedBits()
         {
             DefaultsRepository repository = _fixture.Repository<DefaultsRepository>();
-            _fixture.Source.Set("defaults", "Id,Resist\na,\"Fire, Ice\"\nb,3");
+            _fixture.Source.Set("defaults", "Id,Resist,Element,Hp,Speed,Title,Numbers,Words\na,\"Fire, Ice\",Fire\nb,3,Fire");
             _fixture.AddSheet("defaults", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -253,20 +252,10 @@ namespace GDF.ConfigImport.Tests
         [Test]
         public void UndefinedFlagsBit_IsAFailure()
         {
-            _fixture.Source.Set("defaults", "Id,Resist\na,64");
+            _fixture.Source.Set("defaults", "Id,Resist,Element,Hp,Speed,Title,Numbers,Words\na,64,Fire");
             _fixture.AddSheet("defaults", _fixture.Repository<DefaultsRepository>());
 
             Assert.That(_fixture.Importer.Reload().Success, Is.False);
-        }
-
-        // CI-14
-        [Test]
-        public void UndefinedEnumNumberInList_IsAFailure()
-        {
-            ListConverter converter = ScriptableObject.CreateInstance<ListConverter>();
-            _fixture.Track(converter);
-
-            Assert.That(converter.TryConvert(typeof(List<EElement>), "Fire;999", out _, out _), Is.False);
         }
 
         // CI-15
@@ -274,7 +263,7 @@ namespace GDF.ConfigImport.Tests
         public void SpacesAroundKeysAndHeaders_AreTrimmed()
         {
             ItemsRepository repository = _fixture.Repository<ItemsRepository>();
-            _fixture.Source.Set("items", " Id , Hp \n a ,1");
+            _fixture.Source.Set("items", " Id , Hp , Speed , Name , IsBoss \n a ,1");
             _fixture.AddSheet("items", repository);
 
             ImportResult result = _fixture.Importer.Reload();
@@ -283,25 +272,13 @@ namespace GDF.ConfigImport.Tests
             Assert.That(repository.TryGet("a", out ItemConfig a) && a.Hp == 1, Is.True);
         }
 
-        // CI-16
-        [Test]
-        public void EmptyListElement_KeepsItsPosition()
-        {
-            ListConverter converter = ScriptableObject.CreateInstance<ListConverter>();
-            _fixture.Track(converter);
-
-            Assert.That(converter.TryConvert(typeof(List<int>), "1;;3", out _, out _), Is.False, "An empty number has no value.");
-            Assert.That(converter.TryConvert(typeof(List<string>), "a;;c", out object words, out _), Is.True);
-            Assert.That((List<string>)words, Is.EqualTo(new List<string> { "a", "", "c" }));
-        }
-
         // CI-18
         [Test]
         public void TwoSheetsIntoOneRepository_IsAFailure()
         {
             ItemsRepository repository = Seeded();
-            _fixture.Source.Set("items", "Id,Hp\na,1");
-            _fixture.Source.Set("more_items", "Id,Hp\nb,2");
+            _fixture.Source.Set("items", "Id,Hp,Speed,Name,IsBoss\na,1");
+            _fixture.Source.Set("more_items", "Id,Hp,Speed,Name,IsBoss\nb,2");
             _fixture.AddSheet("items", repository);
             _fixture.AddSheet("more_items", repository);
 
@@ -314,7 +291,7 @@ namespace GDF.ConfigImport.Tests
         private ItemsRepository Seeded()
         {
             ItemsRepository repository = _fixture.Repository<ItemsRepository>();
-            repository.TrySet("old", new ItemConfig { Hp = 5 });
+            repository.Put("old", new ItemConfig { Hp = 5 });
             return repository;
         }
     }

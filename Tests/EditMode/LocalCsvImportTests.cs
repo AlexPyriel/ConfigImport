@@ -127,9 +127,9 @@ namespace GDF.ConfigImport.Tests
     internal sealed class ItemConfig : Config<string>
     {
         public int Hp;
-        public float Speed;
+        [OptionalCell] public float Speed;
         public string Name;
-        public bool IsBoss;
+        [OptionalCell] public bool IsBoss;
     }
 
     /// <summary>Concrete repository used by the end-to-end import test.</summary>

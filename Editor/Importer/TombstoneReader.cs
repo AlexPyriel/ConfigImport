@@ -51,7 +51,7 @@ namespace GDF.ConfigImport
             for (int r = 1; r < rows.Count; r++)
             {
                 List<string> row = rows[r];
-                if (row.TrueForAll(string.IsNullOrWhiteSpace) || (row.Count > 0 && HeaderName.IsNote(row[0])))
+                if (row.TrueForAll(string.IsNullOrWhiteSpace) || (row.Count > 0 && HeaderName.IsSkipped(row[0])))
                     continue;
 
                 TombstoneEntry entry = ReadRow(importer, label, r, row, columns);
@@ -87,7 +87,7 @@ namespace GDF.ConfigImport
             for (int column = 0; column < header.Count; column++)
             {
                 string name = (header[column] ?? string.Empty).Trim();
-                if (name.Length == 0 || HeaderName.IsNote(name))
+                if (name.Length == 0 || HeaderName.IsSkipped(name))
                     continue;
 
                 string normalized = HeaderName.Normalize(name);
@@ -168,7 +168,7 @@ namespace GDF.ConfigImport
 
                 if (IsRemovedKind(next))
                 {
-                    entry.Collapse(true, string.Empty);
+                    entry.Collapse(true, string.Empty, next);
                     return true;
                 }
 
@@ -187,7 +187,7 @@ namespace GDF.ConfigImport
 
         private static bool IsRemovedKind(TombstoneEntry entry)
         {
-            return string.Equals(entry.Cell(KIND), REMOVED, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(entry.OwnCell(KIND), REMOVED, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

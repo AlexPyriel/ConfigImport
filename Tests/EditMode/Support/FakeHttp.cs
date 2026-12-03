@@ -3,20 +3,20 @@ using System.Collections.Generic;
 
 namespace GDF.ConfigImport.Tests
 {
-    /// <summary>Scripted HTTP: answers each call with the next queued response and records the requests.</summary>
+    /// <summary>Scripted HTTP for the Google Sheets data source.</summary>
     internal sealed class FakeHttp : ISheetsHttp
     {
         private readonly Queue<HttpResponse> _responses = new();
 
-        internal List<(string Url, string Form, string Token)> Requests { get; } = new();
+        internal List<(string Url, string ApiKey)> Requests { get; } = new();
 
         internal void Reply(int status, string body) => _responses.Enqueue(new HttpResponse(status, body, null));
 
-        internal void Offline() => _responses.Enqueue(new HttpResponse(0, null, "No route to host (test)."));
+        internal void Offline(string message = "No route to host (test).") => _responses.Enqueue(new HttpResponse(0, null, message));
 
-        public HttpResponse Send(string url, string formBody, string bearerToken)
+        public HttpResponse Get(string url, string apiKey)
         {
-            Requests.Add((url, formBody, bearerToken));
+            Requests.Add((url, apiKey));
             if (_responses.Count == 0)
                 throw new InvalidOperationException("Unexpected HTTP call: " + url);
 

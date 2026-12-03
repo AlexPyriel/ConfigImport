@@ -55,8 +55,8 @@ namespace GDF.ConfigImport.Tests
         public void BuildFieldMap_UnknownColumn_IsAnError()
         {
             var errors = new List<string>();
-            ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), new List<string> { "Id", "Extra" }, "Id", errors);
-            Assert.AreEqual(1, errors.Count);
+            ReflectionFieldMapper.BuildFieldMap(typeof(SampleConfig), new List<string> { "Id", "Hp", "Speed", "Name", "IsBoss", "State", "Extra" }, "Id", errors);
+            Assert.AreEqual(1, errors.Count, string.Join(" / ", errors));
             StringAssert.Contains("Extra", errors[0]);
         }
 

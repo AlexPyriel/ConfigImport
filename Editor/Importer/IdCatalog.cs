@@ -20,8 +20,8 @@ namespace GDF.ConfigImport
             HashSet<ScriptableObject> inRun = new HashSet<ScriptableObject>();
             foreach (PreparedSheet sheet in sheets)
             {
-                inRun.Add(sheet.Repository);
-                if (!ConfigIdFactory.IsIdType(sheet.Target.KeyType))
+                inRun.Add(sheet.Asset);
+                if (!sheet.IsIdKeyed)
                     continue;
 
                 HashSet<string> keys = catalog.KeysOf(sheet.Target.KeyType);
